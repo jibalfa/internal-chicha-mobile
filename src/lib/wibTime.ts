@@ -74,8 +74,9 @@ export function getWIBPeriodRange(
     const sevenDaysAgo = new Date(todayStart.getTime() - 6 * 24 * 60 * 60 * 1000);
     const todayEnd = new Date(`${dateStr}T23:59:59.999+07:00`);
 
-    const sDay = sevenDaysAgo.getUTCDate();
-    const sMonth = sevenDaysAgo.getUTCMonth() + 1;
+    const [, sMonthStr, sDayStr] = getWIBDateString(sevenDaysAgo).split("-");
+    const sDay = parseInt(sDayStr, 10);
+    const sMonth = parseInt(sMonthStr, 10);
 
     return {
       startDate: sevenDaysAgo,
@@ -188,13 +189,32 @@ export function getWIBTimeString(date: Date = new Date()): string {
 }
 
 /**
+ * Menggeser tanggal YYYY-MM-DD berbasis WIB sebesar offsetDays (positif/negatif)
+ */
+export function shiftWIBDateString(baseDateStr: string, offsetDays: number): string {
+  const clean = normalizeDateStr(baseDateStr);
+  const d = new Date(`${clean}T12:00:00.000+07:00`);
+  d.setUTCDate(d.getUTCDate() + offsetDays);
+  return getWIBDateString(d);
+}
+
+function normalizeDateStr(input?: string | null): string {
+  if (!input || typeof input !== "string") {
+    return getWIBDateString();
+  }
+  const clean = input.trim().includes("T") ? input.trim().split("T")[0] : input.trim();
+  if (!/^\d{4}-\d{1,2}-\d{1,2}$/.test(clean)) {
+    return getWIBDateString();
+  }
+  const [y, m, d] = clean.split("-");
+  return `${y.padStart(4, "20")}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+}
+
+/**
  * Membuat objek Date presisi zona waktu WIB (+07:00) dari tanggal YYYY-MM-DD dan opsional jam HH:mm atau HH:mm:ss
  */
 export function createWIBDateTime(dateStr: string, timeStr?: string): Date {
-  const parts = dateStr.split("-");
-  const y = parts[0].padStart(4, "20");
-  const m = (parts[1] || "01").padStart(2, "0");
-  const d = (parts[2] || "01").padStart(2, "0");
+  const normalized = normalizeDateStr(dateStr);
 
   let hh = "12";
   let mm = "00";
@@ -212,20 +232,17 @@ export function createWIBDateTime(dateStr: string, timeStr?: string): Date {
     ss = ws;
   }
 
-  return new Date(`${y}-${m}-${d}T${hh}:${mm}:${ss}.000+07:00`);
+  return new Date(`${normalized}T${hh}:${mm}:${ss}.000+07:00`);
 }
 
 /**
  * Membuat rentang start & end of day presisi WIB (+07:00) dari string YYYY-MM-DD
  */
 export function getWIBDayRange(dateStr: string): { startOfDay: Date; endOfDay: Date } {
-  const parts = dateStr.split("-");
-  const y = parts[0].padStart(4, "20");
-  const m = (parts[1] || "01").padStart(2, "0");
-  const d = (parts[2] || "01").padStart(2, "0");
+  const normalized = normalizeDateStr(dateStr);
 
   return {
-    startOfDay: new Date(`${y}-${m}-${d}T00:00:00.000+07:00`),
-    endOfDay: new Date(`${y}-${m}-${d}T23:59:59.999+07:00`),
+    startOfDay: new Date(`${normalized}T00:00:00.000+07:00`),
+    endOfDay: new Date(`${normalized}T23:59:59.999+07:00`),
   };
 }

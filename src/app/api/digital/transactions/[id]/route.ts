@@ -17,6 +17,8 @@ const updateDigitalTransactionSchema = z.object({
   time: z.string().optional(), // HH:mm
 });
 
+export const dynamic = "force-dynamic";
+
 export async function PUT(
   request: NextRequest,
   { params }: { params: { id: string } }
@@ -58,10 +60,8 @@ export async function PUT(
     if (category) {
       const cleanCat = category.trim().toUpperCase();
       let genericProduct = await prisma.digitalProduct.findFirst({
-        where: {
-          category: cleanCat,
-          name: `Transaksi ${cleanCat}`,
-        },
+        where: { category: cleanCat },
+        orderBy: [{ isActive: "desc" }, { createdAt: "asc" }],
       });
 
       if (!genericProduct) {
@@ -73,20 +73,25 @@ export async function PUT(
             nominal: 0,
             costPrice: 0,
             sellingPrice: 0,
+            isActive: true,
           },
         });
       }
       targetProductId = genericProduct.id;
     }
 
-    // Determine updated financial values
+    // Determine updated financial values (derive fallback adminFee dari sellingPrice - costPrice jika profit sebelumnya 0 karena FAILED)
     const newStatus = status || existing.status;
     const cleanNominal = nominal !== undefined ? Number(nominal) : existing.costPrice;
-    const cleanAdminFee = adminFee !== undefined ? Number(adminFee) : existing.profit;
+    const existingAdminFee =
+      existing.profit > 0
+        ? existing.profit
+        : Math.max(0, existing.sellingPrice - existing.costPrice);
+    const cleanAdminFee = adminFee !== undefined ? Number(adminFee) : existingAdminFee;
 
     const costPrice = cleanNominal;
     const sellingPrice = cleanNominal + cleanAdminFee;
-    const profit = (newStatus === "FAILED" || newStatus === "REFUNDED") ? 0 : cleanAdminFee;
+    const profit = calculateDigitalProfit(sellingPrice, costPrice, newStatus);
 
     // Determine updated date / createdAt
     // Transaksi yang dikoreksi WAJIB tetap berada pada tanggal transaksi tersebut, bukan tanggal saat melakukan koreksi.

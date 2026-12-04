@@ -5,6 +5,8 @@ import AppShell from "@/components/layout/AppShell";
 import { SettingsClient } from "@/app/settings/SettingsClient";
 import { getStoreSettings } from "@/lib/storeSettings";
 
+export const dynamic = "force-dynamic";
+
 export default async function SettingsPage() {
   const session = await getSession();
 

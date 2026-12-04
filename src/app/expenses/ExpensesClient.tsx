@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   Receipt,
   Plus,
@@ -16,6 +17,8 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
+import { getWIBDateString } from "@/lib/wibTime";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
 interface ExpenseItem {
   id: string;
@@ -41,21 +44,46 @@ const CATEGORY_MAP: Record<string, { label: string; badgeColor: string }> = {
   OTHER: { label: "Pengeluaran Lain-lain", badgeColor: "bg-slate-100 text-slate-800 border-slate-200" },
 };
 
+interface ExpenseSummary {
+  totalCount: number;
+  todayTotal: number;
+  todayCount: number;
+  monthTotal: number;
+  monthCount: number;
+  topCategory: string | null;
+  topCategoryAmount: number;
+}
+
 export default function ExpensesClient({
   initialExpenses,
+  initialSummary,
   userRole,
+  currentUserId,
 }: {
   initialExpenses: ExpenseItem[];
+  initialSummary?: ExpenseSummary;
   userRole: string;
+  currentUserId?: string;
 }) {
+  const router = useRouter();
   const [expenses, setExpenses] = useState<ExpenseItem[]>(initialExpenses);
+  const [summary, setSummary] = useState<ExpenseSummary | null>(initialSummary || null);
+
+  useEffect(() => {
+    setExpenses(initialExpenses);
+  }, [initialExpenses]);
+
+  useEffect(() => {
+    if (initialSummary) setSummary(initialSummary);
+  }, [initialSummary]);
+
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
 
   const [formData, setFormData] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: getWIBDateString(),
     category: "OPERATIONAL" as any,
     description: "",
     amount: 0,
@@ -66,30 +94,64 @@ export default function ExpensesClient({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // Metrics
-  const now = new Date();
-  const currentMonth = now.getMonth();
-  const currentYear = now.getFullYear();
+  const refreshExpenses = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/expenses?_t=${Date.now()}`, { cache: "no-store" });
+      const data = await res.json();
+      if (res.ok) {
+        if (data.expenses) setExpenses(data.expenses);
+        if (data.summary) setSummary(data.summary);
+      }
+    } catch (e) {
+      console.error("Failed to refresh expenses:", e);
+    }
+  }, []);
 
-  const thisMonthExpenses = expenses.filter((e) => {
-    const d = new Date(e.date);
-    return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+  useLiveSync(refreshExpenses, {
+    intervalMs: 20000,
+    paused: isModalOpen || loading,
   });
 
-  const totalThisMonth = thisMonthExpenses.reduce((sum, e) => sum + e.amount, 0);
+  // Metrics (WIB; backed by true server-side aggregates when available)
+  const todayWIB = getWIBDateString();
+  const currentMonthWIB = todayWIB.slice(0, 7);
 
-  const todayStr = now.toISOString().slice(0, 10);
-  const todayExpenses = expenses.filter((e) => e.date.slice(0, 10) === todayStr);
-  const totalToday = todayExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const thisMonthExpenses = expenses.filter(
+    (e) => getWIBDateString(new Date(e.date)).slice(0, 7) === currentMonthWIB
+  );
+  const todayExpenses = expenses.filter(
+    (e) => getWIBDateString(new Date(e.date)) === todayWIB
+  );
+
+  const totalThisMonth = summary ? summary.monthTotal : thisMonthExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const countThisMonth = summary ? summary.monthCount : thisMonthExpenses.length;
+  const totalToday = summary ? summary.todayTotal : todayExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const countToday = summary ? summary.todayCount : todayExpenses.length;
+  const totalCountAll = summary ? summary.totalCount : expenses.length;
 
   // Top Category
-  const catSums: Record<string, number> = {};
-  thisMonthExpenses.forEach((e) => {
-    catSums[e.category] = (catSums[e.category] || 0) + e.amount;
-  });
-  const topCatEntry = Object.entries(catSums).sort((a, b) => b[1] - a[1])[0];
-  const topCatName = topCatEntry ? CATEGORY_MAP[topCatEntry[0]]?.label || topCatEntry[0] : "-";
-  const topCatAmount = topCatEntry ? topCatEntry[1] : 0;
+  let topCatKey: string | null = summary ? summary.topCategory : null;
+  let topCatAmount = summary ? summary.topCategoryAmount : 0;
+  if (!summary) {
+    const catSums: Record<string, number> = {};
+    thisMonthExpenses.forEach((e) => {
+      catSums[e.category] = (catSums[e.category] || 0) + e.amount;
+    });
+    const topCatEntry = Object.entries(catSums).sort((a, b) => b[1] - a[1])[0];
+    topCatKey = topCatEntry ? topCatEntry[0] : null;
+    topCatAmount = topCatEntry ? topCatEntry[1] : 0;
+  }
+  const topCatName = topCatKey ? CATEGORY_MAP[topCatKey]?.label || topCatKey : "-";
+
+  const canModifyRow = (exp: ExpenseItem) => {
+    if (userRole === "OWNER") return true;
+    return (
+      userRole === "CASHIER" &&
+      !!currentUserId &&
+      exp.createdBy?.id === currentUserId &&
+      getWIBDateString(new Date(exp.date)) === todayWIB
+    );
+  };
 
   // Filtered List
   const filteredExpenses = expenses.filter((e) => {
@@ -105,7 +167,7 @@ export default function ExpensesClient({
   const handleOpenCreate = () => {
     setEditingExpense(null);
     setFormData({
-      date: new Date().toISOString().slice(0, 10),
+      date: getWIBDateString(),
       category: "OPERATIONAL",
       description: "",
       amount: 0,
@@ -118,7 +180,7 @@ export default function ExpensesClient({
   const handleOpenEdit = (exp: ExpenseItem) => {
     setEditingExpense(exp);
     setFormData({
-      date: exp.date.slice(0, 10),
+      date: getWIBDateString(new Date(exp.date)),
       category: exp.category,
       description: exp.description,
       amount: exp.amount,
@@ -170,6 +232,9 @@ export default function ExpensesClient({
       }
 
       setIsModalOpen(false);
+      await refreshExpenses();
+      router.refresh();
+      notifyDataChanged("expenses");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -185,10 +250,14 @@ export default function ExpensesClient({
         method: "DELETE",
       });
 
-      if (!res.ok) throw new Error("Gagal menghapus pengeluaran");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Gagal menghapus pengeluaran");
 
-      setExpenses(expenses.filter((e) => e.id !== id));
+      setExpenses((prev) => prev.filter((e) => e.id !== id));
       setSuccessMessage("Pengeluaran berhasil dihapus!");
+      await refreshExpenses();
+      router.refresh();
+      notifyDataChanged("expenses");
     } catch (err: any) {
       alert(err.message);
     }
@@ -241,7 +310,7 @@ export default function ExpensesClient({
             </div>
           </div>
           <p className="text-2xl font-extrabold text-rose-600 mt-2">{formatRupiah(totalThisMonth)}</p>
-          <p className="text-[10px] text-slate-400 mt-1">{thisMonthExpenses.length} transaksi beban</p>
+          <p className="text-[10px] text-slate-400 mt-1">{countThisMonth} transaksi beban</p>
         </div>
 
         {/* Total Hari Ini */}
@@ -253,7 +322,7 @@ export default function ExpensesClient({
             </div>
           </div>
           <p className="text-2xl font-extrabold text-slate-900 mt-2">{formatRupiah(totalToday)}</p>
-          <p className="text-[10px] text-slate-400 mt-1">{todayExpenses.length} transaksi hari ini</p>
+          <p className="text-[10px] text-slate-400 mt-1">{countToday} transaksi hari ini</p>
         </div>
 
         {/* Total Catatan */}
@@ -264,7 +333,7 @@ export default function ExpensesClient({
               <Receipt className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-2xl font-extrabold text-blue-600 mt-2">{expenses.length} catatan</p>
+          <p className="text-2xl font-extrabold text-blue-600 mt-2">{totalCountAll} catatan</p>
           <p className="text-[10px] text-slate-400 mt-1">Keseluruhan beban tercatat</p>
         </div>
 
@@ -356,6 +425,7 @@ export default function ExpensesClient({
                     <tr key={exp.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="px-5 py-3.5 font-mono text-slate-500 whitespace-nowrap">
                         {new Date(exp.date).toLocaleDateString("id-ID", {
+                          timeZone: "Asia/Jakarta",
                           day: "numeric",
                           month: "short",
                           year: "numeric",
@@ -377,22 +447,26 @@ export default function ExpensesClient({
                         -{formatRupiah(exp.amount)}
                       </td>
                       <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1">
-                          <button
-                            onClick={() => handleOpenEdit(exp)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
-                            title="Edit Pengeluaran"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleDelete(exp.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                            title="Hapus Pengeluaran"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {canModifyRow(exp) ? (
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              onClick={() => handleOpenEdit(exp)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
+                              title="Edit Pengeluaran"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDelete(exp.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              title="Hapus Pengeluaran"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-slate-400 italic">Terkunci</span>
+                        )}
                       </td>
                     </tr>
                   );

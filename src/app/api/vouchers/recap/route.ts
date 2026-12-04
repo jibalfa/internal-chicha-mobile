@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
 import { getWIBPeriodRange, getWIBTodayRange, getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   const session = await getSession();
   if (!session) {
@@ -92,6 +94,9 @@ export async function GET(request: NextRequest) {
             select: {
               id: true,
               invoiceNumber: true,
+              totalAmount: true,
+              discount: true,
+              finalAmount: true,
               createdAt: true,
               paymentMethod: true,
               paymentStatus: true,
@@ -153,19 +158,26 @@ export async function GET(request: NextRequest) {
         const qty = item.quantity;
         if (qty <= 0) continue; // Jangan proses item 0 pcs
 
-        const rev = item.subtotal;
-        const prof = item.profit;
-        const cost = item.costPrice * qty;
-
         const saleRec = item.sale as any;
+        const discountRatio =
+          saleRec && saleRec.totalAmount > 0 && saleRec.discount > 0
+            ? Math.max(0, saleRec.finalAmount) / saleRec.totalAmount
+            : 1;
+        const rev = Math.round(item.subtotal * discountRatio);
+        const cost = item.costPrice * qty;
+        const prof = rev - cost;
+
         const isCredit = saleRec?.paymentMethod === "CREDIT";
         const isPaid = saleRec?.paymentStatus === "PAID";
         const isPaidInPeriod =
           isCredit &&
           isPaid &&
-          saleRec?.paidAt &&
-          new Date(saleRec.paidAt) >= startDate &&
-          new Date(saleRec.paidAt) <= endDate;
+          ((saleRec?.paidAt &&
+            new Date(saleRec.paidAt) >= startDate &&
+            new Date(saleRec.paidAt) <= endDate) ||
+            (!saleRec?.paidAt &&
+              new Date(saleRec.createdAt) >= startDate &&
+              new Date(saleRec.createdAt) <= endDate));
         const isCreatedInPeriod =
           new Date(saleRec.createdAt) >= startDate &&
           new Date(saleRec.createdAt) <= endDate;
@@ -189,10 +201,11 @@ export async function GET(request: NextRequest) {
 
         const effectiveDate =
           isCredit && saleRec?.paidAt ? new Date(saleRec.paidAt) : new Date(saleRec.createdAt);
-        const dateKey = effectiveDate.toISOString().slice(0, 10);
+        const dateKey = getWIBDateString(effectiveDate);
 
         if (!dayMap.has(dateKey)) {
           const dateLabel = effectiveDate.toLocaleDateString("id-ID", {
+            timeZone: "Asia/Jakarta",
             weekday: "short",
             day: "numeric",
             month: "short",
@@ -210,17 +223,16 @@ export async function GET(request: NextRequest) {
         }
 
         const dayEntry = dayMap.get(dateKey)!;
+        const opName = item.voucher?.operator || "Lainnya";
         if (isCreatedInPeriod) {
           dayEntry.soldCount += qty;
+          dayEntry.operators[opName] = (dayEntry.operators[opName] || 0) + qty;
         }
         if (isRealized) {
           dayEntry.revenue += rev;
           dayEntry.profit += prof;
           dayEntry.cost += cost;
         }
-
-        const opName = item.voucher?.operator || "Lainnya";
-        dayEntry.operators[opName] = (dayEntry.operators[opName] || 0) + qty;
 
         // Group by operator
         if (!operatorMap.has(opName)) {
@@ -256,9 +268,10 @@ export async function GET(request: NextRequest) {
           nominal: item.voucher?.nominal || "",
           quantity: item.quantity,
           unitPrice: item.unitPrice,
-          subtotal: item.subtotal,
-          profit: isOwner ? (isRealized ? item.profit : 0) : 0,
+          subtotal: rev,
+          profit: isOwner ? (isRealized ? prof : 0) : 0,
           costPrice: isOwner ? item.costPrice : 0,
+          voucherId: item.voucherId,
           paymentMethod: saleRec?.paymentMethod || "CASH",
           paymentStatus: saleRec?.paymentStatus || "PAID",
           customerName: saleRec?.customerName || null,

@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useLiveSync } from "@/lib/liveSync";
 import {
   TrendingUp,
   Receipt,
@@ -22,6 +23,7 @@ import {
   Banknote,
   ChevronDown,
   ChevronUp,
+  Wrench,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
 import { AuthSession } from "@/types";
@@ -36,10 +38,12 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
   const [showCashBreakdown, setShowCashBreakdown] = useState(false);
   const isOwner = currentUser?.role === "OWNER";
 
-  const fetchStats = async () => {
-    setLoading(true);
+  const fetchStats = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
-      const res = await fetch("/api/dashboard/stats");
+      const res = await fetch(`/api/dashboard/stats?_t=${Date.now()}`, {
+        cache: "no-store",
+      });
       const json = await res.json();
       if (res.ok) {
         setData(json);
@@ -47,20 +51,29 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchStats();
-  }, []);
+  }, [fetchStats]);
 
-  const todayStr = new Date().toLocaleDateString("id-ID", {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
+  // Auto-sync live refresh untuk Dashboard (ketika ada input transaksi di tab lain atau perangkat lain)
+  useLiveSync(() => fetchStats({ silent: true }), { intervalMs: 15000 });
+
+  const [todayStr, setTodayStr] = useState<string>("");
+  useEffect(() => {
+    setTodayStr(
+      new Date().toLocaleDateString("id-ID", {
+        timeZone: "Asia/Jakarta",
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+      })
+    );
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -85,7 +98,7 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <button
-            onClick={fetchStats}
+            onClick={() => fetchStats()}
             className="p-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white transition-all"
             title="Muat Ulang Metrik"
           >
@@ -411,7 +424,7 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
                   <p className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-2">
                     {formatRupiah(data.metrics.todayRevenue)}
                   </p>
-                  <p className="text-[10px] text-slate-400 mt-1">Gabungan POS + Voucher + Digital</p>
+                  <p className="text-[10px] text-slate-400 mt-1">Gabungan POS + Voucher + Digital + Servis HP</p>
                 </div>
 
                 {/* 2. Today's Gross Profit */}
@@ -464,7 +477,7 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
               </div>
 
               {/* SECONDARY CHANNEL PROFIT BREAKDOWN (OWNER ONLY) */}
-              <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                 {/* POS Aksesoris */}
                 <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
@@ -512,6 +525,25 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
                     </p>
                   </div>
                 </div>
+
+                {/* Jasa Servis HP */}
+                <Link
+                  href="/services"
+                  className="bg-white hover:bg-slate-50 p-4 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3 transition-all"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center font-bold">
+                    <Wrench className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 font-medium">Jasa Servis HP</p>
+                    <p className="text-base font-bold text-slate-900">
+                      {formatRupiah(data.metrics.todayServiceRevenue || 0)} ({data.metrics.todayServiceCount || 0} unit)
+                    </p>
+                    <p className="text-[10px] text-emerald-600 font-semibold">
+                      Bagian Toko: +{formatRupiah(data.metrics.todayServiceProfit || 0)}
+                    </p>
+                  </div>
+                </Link>
 
                 {/* Total Stok Fisik Voucher */}
                 <Link

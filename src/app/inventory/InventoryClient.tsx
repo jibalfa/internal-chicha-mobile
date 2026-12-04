@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 import {
   Package,
   ArrowDownRight,
@@ -73,8 +75,37 @@ export default function InventoryClient({
   initialMovements,
   userRole,
 }: InventoryClientProps) {
+  const router = useRouter();
+  const isOwner = userRole === "OWNER";
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [movements, setMovements] = useState<InventoryMovement[]>(initialMovements);
+
+  useEffect(() => {
+    setProducts(initialProducts);
+  }, [initialProducts]);
+
+  useEffect(() => {
+    setMovements(initialMovements);
+  }, [initialMovements]);
+
+  const refreshInventory = useCallback(async () => {
+    try {
+      const [pRes, mRes] = await Promise.all([
+        fetch(`/api/products?_t=${Date.now()}`, { cache: "no-store" }),
+        fetch(`/api/inventory/movements?limit=50&_t=${Date.now()}`, { cache: "no-store" }),
+      ]);
+      if (pRes.ok) {
+        const pData = await pRes.json();
+        if (Array.isArray(pData.products)) setProducts(pData.products);
+      }
+      if (mRes.ok) {
+        const mData = await mRes.json();
+        if (Array.isArray(mData.movements)) setMovements(mData.movements);
+      }
+    } catch (err) {
+      console.error("Gagal menyegarkan inventaris:", err);
+    }
+  }, []);
 
   const [activeTab, setActiveTab] = useState<"STOCK" | "MOVEMENTS">("STOCK");
   const [search, setSearch] = useState("");
@@ -104,6 +135,12 @@ export default function InventoryClient({
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  useLiveSync(refreshInventory, {
+    intervalMs: 20000,
+    paused: isStockInOpen || isAdjustmentOpen,
+    scopes: ["inventory", "products", "sales", "all"],
+  });
+
   // Filtered Products
   const filteredProducts = products.filter((p) => {
     const matchesSearch =
@@ -116,9 +153,11 @@ export default function InventoryClient({
 
   // Filtered Movements
   const filteredMovements = movements.filter((m) => {
+    const prodName = m.product?.name || "";
+    const prodSku = m.product?.sku || "";
     const matchesSearch =
-      m.product.name.toLowerCase().includes(search.toLowerCase()) ||
-      m.product.sku.toLowerCase().includes(search.toLowerCase()) ||
+      prodName.toLowerCase().includes(search.toLowerCase()) ||
+      prodSku.toLowerCase().includes(search.toLowerCase()) ||
       (m.notes && m.notes.toLowerCase().includes(search.toLowerCase()));
     const matchesType = movementTypeFilter === "ALL" || m.type === movementTypeFilter;
     return matchesSearch && matchesType;
@@ -161,7 +200,7 @@ export default function InventoryClient({
         body: JSON.stringify({
           productId: stockInForm.productId,
           quantity: Number(stockInForm.quantity),
-          costPrice: Number(stockInForm.costPrice),
+          ...(isOwner ? { costPrice: Number(stockInForm.costPrice) } : {}),
           supplierId: stockInForm.supplierId || null,
           notes: stockInForm.notes,
         }),
@@ -171,9 +210,11 @@ export default function InventoryClient({
       if (!res.ok) throw new Error(data.error || "Gagal menambah stok");
 
       // Update local state
-      setProducts(products.map((p) => (p.id === data.product.id ? data.product : p)));
-      setMovements([data.movement, ...movements]);
+      setProducts((prev) => prev.map((p) => (p.id === data.product.id ? data.product : p)));
+      setMovements((prev) => [data.movement, ...prev]);
       setIsStockInOpen(false);
+      router.refresh();
+      notifyDataChanged("inventory");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -201,9 +242,11 @@ export default function InventoryClient({
       if (!res.ok) throw new Error(data.error || "Gagal melakukan penyesuaian");
 
       // Update local state
-      setProducts(products.map((p) => (p.id === data.product.id ? data.product : p)));
-      setMovements([data.movement, ...movements]);
+      setProducts((prev) => prev.map((p) => (p.id === data.product.id ? data.product : p)));
+      setMovements((prev) => [data.movement, ...prev]);
       setIsAdjustmentOpen(false);
+      router.refresh();
+      notifyDataChanged("inventory");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -476,9 +519,9 @@ export default function InventoryClient({
                           </td>
                           <td className="px-5 py-3">
                             <span className="font-mono text-[10px] text-slate-400">
-                              {m.product.sku}
+                              {m.product?.sku || "-"}
                             </span>
-                            <p className="font-bold text-slate-900">{m.product.name}</p>
+                            <p className="font-bold text-slate-900">{m.product?.name || "Produk"}</p>
                           </td>
                           <td className="px-5 py-3">
                             <span
@@ -548,12 +591,33 @@ export default function InventoryClient({
             )}
 
             <form onSubmit={handleStockIn} className="space-y-3">
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
-                <span className="text-[10px] font-mono font-bold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded">
-                  {selectedProduct.sku}
-                </span>
-                <p className="font-bold text-slate-800 text-sm mt-1">{selectedProduct.name}</p>
-                <p className="text-xs text-slate-500 mt-0.5">
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-2">
+                <label className="block text-[11px] font-bold text-slate-600 uppercase">
+                  Pilih Produk
+                </label>
+                <select
+                  value={selectedProduct.id}
+                  onChange={(e) => {
+                    const nextProd = products.find((p) => p.id === e.target.value);
+                    if (nextProd) {
+                      setSelectedProduct(nextProd);
+                      setStockInForm((prev) => ({
+                        ...prev,
+                        productId: nextProd.id,
+                        costPrice: nextProd.costPrice,
+                        supplierId: nextProd.supplier?.id || "",
+                      }));
+                    }
+                  }}
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      [{p.sku}] {p.name} (Stok: {p.stock})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-slate-500">
                   Stok saat ini: <span className="font-bold text-slate-800">{selectedProduct.stock} unit</span>
                 </p>
               </div>
@@ -585,20 +649,22 @@ export default function InventoryClient({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Harga Beli / Modal Satuan (Rp)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={stockInForm.costPrice}
-                  onChange={(e) =>
-                    setStockInForm({ ...stockInForm, costPrice: Number(e.target.value) })
-                  }
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+              {isOwner && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Harga Beli / Modal Satuan (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={stockInForm.costPrice}
+                    onChange={(e) =>
+                      setStockInForm({ ...stockInForm, costPrice: Number(e.target.value) })
+                    }
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -675,12 +741,32 @@ export default function InventoryClient({
             )}
 
             <form onSubmit={handleAdjustment} className="space-y-3">
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
-                <span className="text-[10px] font-mono font-bold text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded">
-                  {selectedProduct.sku}
-                </span>
-                <p className="font-bold text-slate-800 text-sm mt-1">{selectedProduct.name}</p>
-                <p className="text-xs text-slate-500 mt-0.5">
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-2">
+                <label className="block text-[11px] font-bold text-slate-600 uppercase">
+                  Pilih Produk
+                </label>
+                <select
+                  value={selectedProduct.id}
+                  onChange={(e) => {
+                    const nextProd = products.find((p) => p.id === e.target.value);
+                    if (nextProd) {
+                      setSelectedProduct(nextProd);
+                      setAdjustmentForm((prev) => ({
+                        ...prev,
+                        productId: nextProd.id,
+                        actualStock: nextProd.stock,
+                      }));
+                    }
+                  }}
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500"
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      [{p.sku}] {p.name} (Stok: {p.stock})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-slate-500">
                   Stok di Sistem: <span className="font-bold text-slate-900">{selectedProduct.stock} unit</span>
                 </p>
               </div>

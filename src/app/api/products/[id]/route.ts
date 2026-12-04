@@ -17,10 +17,18 @@ const updateProductSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const isOwner = session.role === "OWNER";
+
   try {
     const product = await prisma.product.findUnique({
       where: { id: params.id },
@@ -39,7 +47,9 @@ export async function GET(
       return NextResponse.json({ error: "Produk tidak ditemukan" }, { status: 404 });
     }
 
-    return NextResponse.json({ product });
+    return NextResponse.json({
+      product: isOwner ? product : { ...product, costPrice: 0 },
+    });
   } catch (error) {
     return NextResponse.json({ error: "Gagal mengambil detail produk" }, { status: 500 });
   }
@@ -61,7 +71,12 @@ export async function PUT(
       return NextResponse.json({ error: parsed.error.errors[0]?.message }, { status: 400 });
     }
 
+    const isOwner = session.role === "OWNER";
     const dataToUpdate: any = { ...parsed.data };
+    // Kasir tidak boleh menimpa harga modal (HPP) produk menjadi 0 atau nilai lain
+    if (!isOwner) {
+      delete dataToUpdate.costPrice;
+    }
     if (dataToUpdate.sku) {
       dataToUpdate.sku = dataToUpdate.sku.trim().toUpperCase();
       const existingSku = await prisma.product.findFirst({
@@ -91,7 +106,10 @@ export async function PUT(
       include: { category: true, supplier: true },
     });
 
-    return NextResponse.json({ success: true, product: updated });
+    return NextResponse.json({
+      success: true,
+      product: isOwner ? updated : { ...updated, costPrice: 0 },
+    });
   } catch (error) {
     return NextResponse.json({ error: "Gagal memperbarui produk" }, { status: 500 });
   }
@@ -122,11 +140,16 @@ export async function DELETE(
       return NextResponse.json({ error: "Produk tidak ditemukan" }, { status: 404 });
     }
 
-    // Jika produk sudah memiliki riwayat penjualan, lakukan soft-delete agar laporan keuangan tetap valid
+    // Jika produk sudah memiliki riwayat penjualan, lakukan soft-delete dan bebaskan SKU/barcode agar bisa dipakai ulang
     if (product._count.saleItems > 0) {
+      const archiveSuffix = `__ARCH_${params.id.slice(-6)}`;
       await prisma.product.update({
         where: { id: params.id },
-        data: { isActive: false },
+        data: {
+          isActive: false,
+          sku: product.sku.includes("__ARCH_") ? product.sku : `${product.sku}${archiveSuffix}`,
+          barcode: null,
+        },
       });
 
       return NextResponse.json({

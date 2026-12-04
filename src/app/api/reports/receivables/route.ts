@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
+import { getWIBTodayRange } from "@/lib/wibTime";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const session = await getSession();
@@ -21,7 +24,7 @@ export async function GET(request: NextRequest) {
     const customerId = searchParams.get("customerId")?.trim() || "";
 
     const data = await withDbRetry(async () => {
-      const now = new Date();
+      const { startDate: wibTodayStart } = getWIBTodayRange();
 
       // 1. Fetch all credit sales or sales with debt
       const where: any = {
@@ -45,6 +48,8 @@ export async function GET(request: NextRequest) {
           { invoiceNumber: { contains: search, mode: "insensitive" } },
           { customerName: { contains: search, mode: "insensitive" } },
           { customerPhone: { contains: search, mode: "insensitive" } },
+          { customer: { name: { contains: search, mode: "insensitive" } } },
+          { customer: { phone: { contains: search, mode: "insensitive" } } },
           { notes: { contains: search, mode: "insensitive" } },
         ];
       }
@@ -67,6 +72,7 @@ export async function GET(request: NextRequest) {
               paymentMethod: "CREDIT",
               paymentStatus: { in: ["UNPAID", "PARTIAL"] },
             },
+            orderBy: { createdAt: "asc" },
             select: {
               id: true,
               finalAmount: true,
@@ -127,7 +133,7 @@ export async function GET(request: NextRequest) {
           totalPaidDebt += s.cashGiven || 0;
           unpaidInvoicesCount++;
 
-          if (s.dueDate && new Date(s.dueDate) < now) {
+          if (s.dueDate && new Date(s.dueDate) < wibTodayStart) {
             overdueCount++;
           }
         }

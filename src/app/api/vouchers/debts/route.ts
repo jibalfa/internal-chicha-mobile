@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getWIBDateString, getWIBTodayRange } from "@/lib/wibTime";
 import { z } from "zod";
+
+export const dynamic = "force-dynamic";
 
 const createDebtSchema = z.object({
   customerName: z.string().min(1, "Nama pelanggan wajib diisi"),
@@ -18,10 +21,9 @@ const createDebtSchema = z.object({
     .min(1, "Minimal pilih 1 jenis voucher"),
 });
 
-// Helper to generate Debt Number: BON-YYYYMMDD-XXXX
+// Helper to generate Debt Number: BON-YYYYMMDD-XXXX (WIB)
 async function generateDebtNumber(tx: any): Promise<string> {
-  const today = new Date();
-  const dateStr = today.toISOString().slice(0, 10).replace(/-/g, "");
+  const dateStr = getWIBDateString().replace(/-/g, "");
   const prefix = `BON-${dateStr}`;
 
   const lastDebt = await tx.voucherDebt.findFirst({
@@ -94,10 +96,7 @@ export async function GET(request: NextRequest) {
     const unpaidCount = unpaidDebts.length;
     const unpaidTotal = unpaidDebts.reduce((sum, d) => sum + d.totalAmount, 0);
 
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    const { startDate: todayStart, endDate: todayEnd } = getWIBTodayRange();
 
     const paidToday = allDebts.filter(
       (d) => d.status === "PAID" && d.paidAt && new Date(d.paidAt) >= todayStart && new Date(d.paidAt) <= todayEnd
@@ -105,8 +104,21 @@ export async function GET(request: NextRequest) {
     const paidTodayCount = paidToday.length;
     const paidTodayTotal = paidToday.reduce((sum, d) => sum + d.totalAmount, 0);
 
+    const isOwner = session.role === "OWNER";
+    const sanitizedDebts = isOwner
+      ? debts
+      : debts.map((d) => ({
+          ...d,
+          items: d.items.map((it) => ({
+            ...it,
+            costPrice: 0,
+            profit: 0,
+            voucher: it.voucher ? { ...it.voucher, costPrice: 0 } : it.voucher,
+          })),
+        }));
+
     return NextResponse.json({
-      debts,
+      debts: sanitizedDebts,
       summary: {
         unpaidCount,
         unpaidTotal,
@@ -136,30 +148,38 @@ export async function POST(request: NextRequest) {
     const { customerName, customerPhone, dueDate, notes, items } = parsed.data;
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Fetch and validate voucher stock
-      const voucherIds = items.map((i) => i.voucherId);
+      // 1. Fetch and validate voucher stock (agregasi jika voucherId muncul >1 kali)
+      const totalVoucherQty = new Map<string, number>();
+      for (const item of items) {
+        totalVoucherQty.set(item.voucherId, (totalVoucherQty.get(item.voucherId) || 0) + item.quantity);
+      }
+
+      const voucherIds = Array.from(totalVoucherQty.keys());
       const vouchers = await tx.voucher.findMany({
         where: { id: { in: voucherIds } },
       });
 
-      const voucherMap = new Map(vouchers.map((v) => [v.id, v]));
+      const voucherStockMap = new Map(vouchers.map((v) => [v.id, { voucher: v, remainingStock: v.stock }]));
+
+      for (const [vId, reqQty] of Array.from(totalVoucherQty.entries())) {
+        const entry = voucherStockMap.get(vId);
+        if (!entry) {
+          throw new Error("Voucher tidak ditemukan dalam database.");
+        }
+        if (entry.remainingStock < reqQty) {
+          throw new Error(
+            `Stok voucher ${entry.voucher.operator} ${entry.voucher.nominal} tidak mencukupi! Tersedia: ${entry.remainingStock} pcs, diminta: ${reqQty} pcs.`
+          );
+        }
+      }
 
       let totalAmount = 0;
       const debtItemsData: any[] = [];
-      const stockUpdates: any[] = [];
       const movementsData: any[] = [];
 
       for (const item of items) {
-        const voucher = voucherMap.get(item.voucherId);
-        if (!voucher) {
-          throw new Error("Voucher tidak ditemukan dalam database.");
-        }
-
-        if (voucher.stock < item.quantity) {
-          throw new Error(
-            `Stok voucher ${voucher.operator} ${voucher.nominal} tidak mencukupi! Tersedia: ${voucher.stock} pcs, diminta: ${item.quantity} pcs.`
-          );
-        }
+        const entry = voucherStockMap.get(item.voucherId)!;
+        const voucher = entry.voucher;
 
         const subtotal = item.quantity * voucher.sellingPrice;
         const profit = item.quantity * (voucher.sellingPrice - voucher.costPrice);
@@ -174,18 +194,14 @@ export async function POST(request: NextRequest) {
           profit,
         });
 
-        const prevStock = voucher.stock;
+        const prevStock = entry.remainingStock;
         const newStock = prevStock - item.quantity;
-
-        stockUpdates.push({
-          id: voucher.id,
-          newStock,
-        });
+        entry.remainingStock = newStock;
 
         movementsData.push({
           voucherId: voucher.id,
           type: "SOLD",
-          quantity: item.quantity,
+          quantity: -item.quantity,
           previousStock: prevStock,
           newStock,
           notes: `Bon Pelanggan: ${customerName}`,
@@ -200,7 +216,7 @@ export async function POST(request: NextRequest) {
           debtNumber,
           customerName: customerName.trim(),
           customerPhone: customerPhone?.trim() || null,
-          dueDate: dueDate ? new Date(dueDate) : null,
+          dueDate: dueDate ? new Date(`${dueDate.split("T")[0]}T23:59:59.999+07:00`) : null,
           notes: notes?.trim() || null,
           totalAmount,
           status: "UNPAID",
@@ -216,10 +232,10 @@ export async function POST(request: NextRequest) {
       });
 
       // 3. Deduct Voucher stock and record movements
-      for (const u of stockUpdates) {
+      for (const [vId, entry] of Array.from(voucherStockMap.entries())) {
         await tx.voucher.update({
-          where: { id: u.id },
-          data: { stock: u.newStock },
+          where: { id: vId },
+          data: { stock: entry.remainingStock },
         });
       }
 
@@ -235,7 +251,20 @@ export async function POST(request: NextRequest) {
       return debt;
     });
 
-    return NextResponse.json({ success: true, debt: result }, { status: 201 });
+    const isOwner = session.role === "OWNER";
+    const sanitizedDebt = isOwner
+      ? result
+      : {
+          ...result,
+          items: result.items.map((it: any) => ({
+            ...it,
+            costPrice: 0,
+            profit: 0,
+            voucher: it.voucher ? { ...it.voucher, costPrice: 0 } : it.voucher,
+          })),
+        };
+
+    return NextResponse.json({ success: true, debt: sanitizedDebt }, { status: 201 });
   } catch (error: any) {
     console.error("Create Voucher Debt Error:", error);
     return NextResponse.json(

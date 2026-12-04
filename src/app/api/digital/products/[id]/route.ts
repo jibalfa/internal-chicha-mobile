@@ -10,6 +10,8 @@ const updateDigitalProductSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function PUT(
   request: NextRequest,
   { params }: { params: { id: string } }
@@ -18,6 +20,7 @@ export async function PUT(
   if (!session || (session.role !== "OWNER" && session.role !== "CASHIER")) {
     return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
   }
+  const isOwner = session.role === "OWNER";
 
   try {
     const body = await request.json();
@@ -26,12 +29,20 @@ export async function PUT(
       return NextResponse.json({ error: parsed.error.errors[0]?.message }, { status: 400 });
     }
 
+    const dataToUpdate: any = { ...parsed.data };
+    if (!isOwner) {
+      delete dataToUpdate.costPrice;
+    }
+
     const updated = await prisma.digitalProduct.update({
       where: { id: params.id },
-      data: parsed.data,
+      data: dataToUpdate,
     });
 
-    return NextResponse.json({ success: true, product: updated });
+    return NextResponse.json({
+      success: true,
+      product: isOwner ? updated : { ...updated, costPrice: 0 },
+    });
   } catch (error) {
     return NextResponse.json({ error: "Gagal memperbarui produk digital" }, { status: 500 });
   }

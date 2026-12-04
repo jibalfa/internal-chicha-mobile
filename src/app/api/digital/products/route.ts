@@ -3,6 +3,8 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 
+export const dynamic = "force-dynamic";
+
 const createDigitalProductSchema = z.object({
   category: z.string().min(2, "Kategori wajib diisi"),
   provider: z.string().min(2, "Provider wajib diisi"),
@@ -13,13 +15,17 @@ const createDigitalProductSchema = z.object({
 });
 
 export async function GET(request: NextRequest) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const { searchParams } = new URL(request.url);
     const category = searchParams.get("category");
     const provider = searchParams.get("provider");
 
-    const session = await getSession();
-    const isOwner = session?.role === "OWNER";
+    const isOwner = session.role === "OWNER";
 
     const where: any = { isActive: true };
     if (category && category !== "ALL") where.category = category;
@@ -71,7 +77,10 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    return NextResponse.json({ success: true, product }, { status: 201 });
+    const sanitizedProduct =
+      session.role === "OWNER" ? product : { ...product, costPrice: 0 };
+
+    return NextResponse.json({ success: true, product: sanitizedProduct }, { status: 201 });
   } catch (error) {
     console.error("POST Digital Product Error:", error);
     return NextResponse.json({ error: "Gagal membuat produk digital" }, { status: 500 });

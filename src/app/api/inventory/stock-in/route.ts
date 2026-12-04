@@ -11,11 +11,14 @@ const stockInSchema = z.object({
   notes: z.string().optional(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function POST(request: NextRequest) {
   const session = await getSession();
   if (!session || (session.role !== "OWNER" && session.role !== "CASHIER")) {
     return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
   }
+  const isOwner = session.role === "OWNER";
 
   try {
     const body = await request.json();
@@ -38,11 +41,11 @@ export async function POST(request: NextRequest) {
       const previousStock = product.stock;
       const newStock = previousStock + quantity;
 
-      // Update product stock and optionally costPrice & supplierId
+      // Update product stock and optionally costPrice (OWNER only) & supplierId
       const updateData: any = {
         stock: newStock,
       };
-      if (costPrice !== undefined && costPrice > 0) {
+      if (isOwner && costPrice !== undefined && costPrice > 0) {
         updateData.costPrice = costPrice;
       }
       if (supplierId) {
@@ -55,7 +58,7 @@ export async function POST(request: NextRequest) {
         include: { category: true, supplier: true },
       });
 
-      // Create inventory movement
+      // Create inventory movement (include product & createdBy agar InventoryClient tidak crash saat prepend)
       const movement = await tx.inventoryMovement.create({
         data: {
           productId,
@@ -66,9 +69,16 @@ export async function POST(request: NextRequest) {
           notes: notes?.trim() || "Penambahan stok masuk (Restock)",
           createdById: session.userId,
         },
+        include: {
+          product: { select: { id: true, sku: true, name: true, brand: true, type: true } },
+          createdBy: { select: { id: true, name: true, role: true } },
+        },
       });
 
-      return { product: updatedProduct, movement };
+      return {
+        product: isOwner ? updatedProduct : { ...updatedProduct, costPrice: 0 },
+        movement,
+      };
     });
 
     return NextResponse.json({ success: true, ...result }, { status: 201 });

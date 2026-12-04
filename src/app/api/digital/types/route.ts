@@ -5,6 +5,8 @@ import { z } from "zod";
 
 const DEFAULT_TYPES = ["TOP-UP", "PULSA", "TAGIHAN"];
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   try {
     const products = await prisma.digitalProduct.findMany({
@@ -58,8 +60,8 @@ export async function POST(request: NextRequest) {
       product = await prisma.digitalProduct.create({
         data: {
           category: categoryName,
-          provider: "GENERAL",
-          name: parsed.data.name.trim(),
+          provider: categoryName,
+          name: `Transaksi ${categoryName}`,
           nominal: 0,
           costPrice: 0,
           sellingPrice: 0,

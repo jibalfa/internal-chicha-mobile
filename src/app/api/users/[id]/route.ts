@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 
+export const dynamic = "force-dynamic";
+
 const updateUserSchema = z.object({
   name: z.string().min(2).optional(),
   password: z.string().min(6).optional(),
@@ -30,10 +32,25 @@ export async function PUT(
 
     const { name, password, role, phone, isActive } = parsed.data;
 
+    if (params.id === session.userId) {
+      if (isActive === false) {
+        return NextResponse.json(
+          { error: "Anda tidak dapat menonaktifkan akun Anda sendiri yang sedang login." },
+          { status: 400 }
+        );
+      }
+      if (role && role !== "OWNER") {
+        return NextResponse.json(
+          { error: "Anda tidak dapat menurunkan role akun Anda sendiri." },
+          { status: 400 }
+        );
+      }
+    }
+
     const dataToUpdate: any = {};
-    if (name) dataToUpdate.name = name;
+    if (name) dataToUpdate.name = name.trim();
     if (role) dataToUpdate.role = role;
-    if (phone !== undefined) dataToUpdate.phone = phone;
+    if (phone !== undefined) dataToUpdate.phone = phone?.trim() || null;
     if (isActive !== undefined) dataToUpdate.isActive = isActive;
     if (password) {
       dataToUpdate.password = await bcrypt.hash(password, 10);

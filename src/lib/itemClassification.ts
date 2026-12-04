@@ -28,18 +28,27 @@ export function classifySaleItem(input: ItemClassificationInput): "VOUCHER_AQUA_
   const name = (input.itemName || "").toLowerCase();
   const cat = (input.categoryName || "").toLowerCase();
 
-  // 2. Air Mineral (Aqua / Aquaviva / Mineral) dan Tisu (Tissue)
+  // Pastikan produk aksesoris yang kebetulan mengandung warna "aqua" (mis. "Case Aqua Blue") tetap masuk AKSESORIS
+  const isExplicitAccessory =
+    /\b(case|casing|silikon|softcase|hardcase|charger|kabel|cable|temp|tempered|anti\s*gores|batt|baterai|battery|headset|earphone|earbuds|tws|adaptor|adapter|holder|powerbank|lcd|sparepart|hp|handphone)\b/.test(
+      name
+    ) ||
+    /\b(aksesoris|accessory|tempered|baterai|charger|kabel|case|handphone|hp)\b/.test(cat);
+
+  // 2. Air Mineral (Aqua / Aquviva / Aquaviva / Mineral) dan Tisu (Tissue)
   const isAquaOrTisu =
-    name.includes("aqua") ||
-    name.includes("aquaviva") ||
-    name.includes("mineral") ||
-    name.includes("tisu") ||
-    name.includes("tissue") ||
-    name.includes("air minum") ||
-    cat.includes("minuman") ||
-    cat.includes("tisu") ||
-    cat.includes("tissue") ||
-    cat.includes("konsumsi");
+    !isExplicitAccessory &&
+    (name.includes("aquviva") ||
+      name.includes("aquaviva") ||
+      /\baqua\b/.test(name) ||
+      name.includes("mineral") ||
+      name.includes("tisu") ||
+      name.includes("tissue") ||
+      name.includes("air minum") ||
+      cat.includes("minuman") ||
+      cat.includes("tisu") ||
+      cat.includes("tissue") ||
+      cat.includes("konsumsi"));
 
   if (isAquaOrTisu) {
     return "VOUCHER_AQUA_TISU";

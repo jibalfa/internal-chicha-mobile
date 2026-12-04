@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   UserCheck,
   Plus,
@@ -22,6 +23,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
 interface TechnicianItem {
   id: string;
@@ -50,8 +52,13 @@ export default function TechniciansClient({
   userRole,
   userName,
 }: TechniciansClientProps) {
+  const router = useRouter();
   const isOwner = userRole === "OWNER";
   const [technicians, setTechnicians] = useState<TechnicianItem[]>(initialTechnicians);
+
+  useEffect(() => {
+    setTechnicians(initialTechnicians);
+  }, [initialTechnicians]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -72,20 +79,31 @@ export default function TechniciansClient({
   const [historyTech, setHistoryTech] = useState<any | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  const fetchTechnicians = async () => {
-    setLoading(true);
+  const fetchTechnicians = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      const res = await fetch("/api/technicians");
+      const res = await fetch(`/api/technicians?_t=${Date.now()}`, {
+        cache: "no-store",
+      });
       const data = await res.json();
-      if (res.ok) {
+      if (res.ok && Array.isArray(data)) {
         setTechnicians(data);
       }
     } catch (err) {
       console.error(err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, []);
+
+  const handleSilentRefresh = useCallback(() => {
+    fetchTechnicians(true);
+  }, [fetchTechnicians]);
+
+  useLiveSync(handleSilentRefresh, {
+    intervalMs: 20000,
+    paused: isModalOpen || isHistoryModalOpen || submitting,
+  });
 
   const handleOpenAdd = () => {
     setModalMode("ADD");
@@ -105,7 +123,7 @@ export default function TechniciansClient({
     setFormName(tech.name);
     setFormPhone(tech.phone || "");
     setFormAddress(tech.address || "");
-    setFormPercentage(String(tech.defaultPercentage || 50));
+    setFormPercentage(String(tech.defaultPercentage ?? 50));
     setFormIsActive(tech.isActive);
     setFormError("");
     setIsModalOpen(true);
@@ -117,7 +135,9 @@ export default function TechniciansClient({
     setHistoryLoading(true);
 
     try {
-      const res = await fetch(`/api/technicians/${tech.id}`);
+      const res = await fetch(`/api/technicians/${tech.id}?_t=${Date.now()}`, {
+        cache: "no-store",
+      });
       const data = await res.json();
       if (res.ok) {
         setHistoryTech(data);
@@ -172,7 +192,9 @@ export default function TechniciansClient({
       }
 
       setIsModalOpen(false);
-      await fetchTechnicians();
+      await fetchTechnicians(true);
+      router.refresh();
+      notifyDataChanged("technicians");
     } catch (err: any) {
       setFormError(err.message || "Terjadi kesalahan saat menyimpan");
     } finally {
@@ -194,7 +216,9 @@ export default function TechniciansClient({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal menghapus teknisi");
-      await fetchTechnicians();
+      await fetchTechnicians(true);
+      router.refresh();
+      notifyDataChanged("technicians");
     } catch (err: any) {
       alert(err.message || "Gagal menghapus teknisi");
     }
@@ -237,7 +261,7 @@ export default function TechniciansClient({
 
         <div className="flex items-center gap-3">
           <button
-            onClick={fetchTechnicians}
+            onClick={() => fetchTechnicians(false)}
             disabled={loading}
             className="p-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white transition-all active:scale-95"
             title="Muat Ulang"
@@ -665,104 +689,114 @@ export default function TechniciansClient({
                   <p className="text-xs">Teknisi ini belum memiliki riwayat pengerjaan servis.</p>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-3 gap-3 bg-teal-50/70 p-4 rounded-2xl border border-teal-100 text-xs">
-                    <div>
-                      <span className="text-slate-500 block">Total Servis:</span>
-                      <span className="font-extrabold text-slate-800 text-base">
-                        {historyTech.services.length} unit
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Total Jasa:</span>
-                      <span className="font-extrabold text-teal-800 text-base">
-                        {formatRupiah(
-                          historyTech.services.reduce((s: number, i: any) => s + (i.serviceFee || 0), 0)
-                        )}
-                      </span>
-                    </div>
-                    {isOwner && (
-                      <div>
-                        <span className="text-slate-500 block">Total Komisi Teknisi:</span>
-                        <span className="font-extrabold text-amber-700 text-base">
-                          {formatRupiah(
-                            historyTech.services.reduce((s: number, i: any) => s + (i.technicianFee || 0), 0)
-                          )}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="border border-slate-200 rounded-2xl overflow-hidden">
-                    <table className="w-full text-left text-xs text-slate-600">
-                      <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
-                        <tr>
-                          <th className="py-3 px-3">Tanggal / No</th>
-                          <th className="py-3 px-3">Tipe HP & Kendala</th>
-                          <th className="py-3 px-3">Pelanggan</th>
-                          <th className="py-3 px-3 text-right">Biaya Jasa</th>
-                          {isOwner && <th className="py-3 px-3 text-right">Komisi Teknisi</th>}
-                          <th className="py-3 px-3 text-center">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {historyTech.services.map((srv: any) => (
-                          <tr key={srv.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-3 whitespace-nowrap">
-                              <span className="font-bold text-slate-800 block">
-                                {srv.serviceNumber}
-                              </span>
-                              <span className="text-[10px] text-slate-400">
-                                {new Date(srv.createdAt).toLocaleDateString("id-ID", {
-                                  day: "numeric",
-                                  month: "short",
-                                  year: "numeric",
-                                })}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <span className="font-bold text-slate-900 block">
-                                {srv.deviceType}
-                              </span>
-                              <span className="text-[11px] text-slate-500">{srv.issue}</span>
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <span>{srv.customerName || "Umum"}</span>
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-800 whitespace-nowrap">
-                              {formatRupiah(srv.serviceFee)}
-                            </td>
-                            {isOwner && (
-                              <td className="py-2.5 px-3 text-right font-bold text-amber-600 whitespace-nowrap">
-                                {formatRupiah(srv.technicianFee)}
-                                <span className="text-[10px] text-slate-400 block font-normal">
-                                  ({srv.technicianPercentage}%)
-                                </span>
-                              </td>
+                (() => {
+                  const paidCompletedServices = historyTech.services.filter(
+                    (i: any) => i.status === "COMPLETED" && i.paymentStatus === "PAID"
+                  );
+                  return (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-3 gap-3 bg-teal-50/70 p-4 rounded-2xl border border-teal-100 text-xs">
+                        <div>
+                          <span className="text-slate-500 block">Servis Selesai & Lunas:</span>
+                          <span className="font-extrabold text-slate-800 text-base">
+                            {paidCompletedServices.length} / {historyTech.services.length} unit
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">Total Jasa Lunas:</span>
+                          <span className="font-extrabold text-teal-800 text-base">
+                            {formatRupiah(
+                              paidCompletedServices.reduce((s: number, i: any) => s + (i.serviceFee || 0), 0)
                             )}
-                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                              <span
-                                className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  srv.status === "COMPLETED"
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : srv.status === "CANCELLED"
-                                    ? "bg-rose-100 text-rose-800"
-                                    : "bg-amber-100 text-amber-800"
-                                }`}
-                              >
-                                {srv.status === "COMPLETED"
-                                  ? "Selesai"
-                                  : srv.status === "CANCELLED"
-                                  ? "Batal"
-                                  : "Proses"}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                          </span>
+                        </div>
+                        {isOwner && (
+                          <div>
+                            <span className="text-slate-500 block">Total Komisi Lunas:</span>
+                            <span className="font-extrabold text-amber-700 text-base">
+                              {formatRupiah(
+                                paidCompletedServices.reduce((s: number, i: any) => s + (i.technicianFee || 0), 0)
+                              )}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                        <table className="w-full text-left text-xs text-slate-600">
+                          <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
+                            <tr>
+                              <th className="py-3 px-3">Tanggal / No</th>
+                              <th className="py-3 px-3">Tipe HP & Kendala</th>
+                              <th className="py-3 px-3">Pelanggan</th>
+                              <th className="py-3 px-3 text-right">Biaya Jasa</th>
+                              {isOwner && <th className="py-3 px-3 text-right">Komisi Teknisi</th>}
+                              <th className="py-3 px-3 text-center">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {historyTech.services.map((srv: any) => (
+                              <tr key={srv.id} className="hover:bg-slate-50">
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <span className="font-bold text-slate-800 block">
+                                    {srv.serviceNumber}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    {new Date(srv.createdAt).toLocaleDateString("id-ID", {
+                                      timeZone: "Asia/Jakarta",
+                                      day: "numeric",
+                                      month: "short",
+                                      year: "numeric",
+                                    })}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span className="font-bold text-slate-900 block">
+                                    {srv.deviceType}
+                                  </span>
+                                  <span className="text-[11px] text-slate-500">{srv.issue}</span>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span>{srv.customerName || "Umum"}</span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-bold text-slate-800 whitespace-nowrap">
+                                  {formatRupiah(srv.serviceFee)}
+                                </td>
+                                {isOwner && (
+                                  <td className="py-2.5 px-3 text-right font-bold text-amber-600 whitespace-nowrap">
+                                    {formatRupiah(srv.technicianFee)}
+                                    <span className="text-[10px] text-slate-400 block font-normal">
+                                      ({srv.technicianPercentage ?? 50}%)
+                                    </span>
+                                  </td>
+                                )}
+                                <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      srv.status === "COMPLETED" && srv.paymentStatus === "PAID"
+                                        ? "bg-emerald-100 text-emerald-800"
+                                        : srv.status === "CANCELLED"
+                                        ? "bg-rose-100 text-rose-800"
+                                        : "bg-amber-100 text-amber-800"
+                                    }`}
+                                  >
+                                    {srv.status === "COMPLETED"
+                                      ? srv.paymentStatus === "PAID"
+                                        ? "Selesai • Lunas"
+                                        : "Selesai • Belum Lunas"
+                                      : srv.status === "CANCELLED"
+                                      ? "Batal"
+                                      : "Proses"}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()
               )}
             </div>
 

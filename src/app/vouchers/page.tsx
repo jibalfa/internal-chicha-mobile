@@ -5,6 +5,9 @@ import AppShell from "@/components/layout/AppShell";
 import VoucherClient from "./VoucherClient";
 import { prisma } from "@/lib/prisma";
 import { sortVouchers } from "@/lib/voucher-sort";
+import { getWIBTodayRange } from "@/lib/wibTime";
+
+export const dynamic = "force-dynamic";
 
 export default async function VouchersPage() {
   const session = await getSession();
@@ -13,10 +16,7 @@ export default async function VouchersPage() {
     redirect("/login");
   }
 
-  const startOfDay = new Date();
-  startOfDay.setHours(0, 0, 0, 0);
-  const endOfDay = new Date();
-  endOfDay.setHours(23, 59, 59, 999);
+  const { startDate: startOfDay, endDate: endOfDay } = getWIBTodayRange();
 
   const [vouchers, movements, todaySales] = await Promise.all([
     prisma.voucher.findMany({
@@ -42,6 +42,7 @@ export default async function VouchersPage() {
       where: {
         OR: [{ itemType: "VOUCHER" }, { voucherId: { not: null } }],
         sale: {
+          paymentStatus: { not: "CANCELLED" },
           createdAt: {
             gte: startOfDay,
             lte: endOfDay,

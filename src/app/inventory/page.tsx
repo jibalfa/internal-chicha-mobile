@@ -5,6 +5,8 @@ import AppShell from "@/components/layout/AppShell";
 import InventoryClient from "./InventoryClient";
 import { prisma } from "@/lib/prisma";
 
+export const dynamic = "force-dynamic";
+
 export default async function InventoryPage() {
   const session = await getSession();
 

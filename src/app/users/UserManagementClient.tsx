@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import { UserPlus, Search, ShieldCheck, CheckCircle2, XCircle, Phone, Calendar } from "lucide-react";
 
 interface UserItem {
@@ -17,8 +18,19 @@ interface UserItem {
   };
 }
 
-export default function UserManagementClient({ initialUsers }: { initialUsers: UserItem[] }) {
+export default function UserManagementClient({
+  initialUsers,
+  currentUserId,
+}: {
+  initialUsers: UserItem[];
+  currentUserId?: string;
+}) {
+  const router = useRouter();
   const [users, setUsers] = useState<UserItem[]>(initialUsers);
+
+  useEffect(() => {
+    setUsers(initialUsers);
+  }, [initialUsers]);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("ALL");
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -57,9 +69,10 @@ export default function UserManagementClient({ initialUsers }: { initialUsers: U
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal membuat user");
 
-      setUsers([data.user, ...users]);
+      setUsers((prev) => [data.user, ...prev]);
       setIsModalOpen(false);
       setFormData({ name: "", username: "", password: "", role: "CASHIER", phone: "" });
+      router.refresh();
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -68,6 +81,15 @@ export default function UserManagementClient({ initialUsers }: { initialUsers: U
   };
 
   const handleToggleStatus = async (user: UserItem) => {
+    if (currentUserId && user.id === currentUserId) {
+      alert("Anda tidak dapat menonaktifkan akun Anda sendiri yang sedang login.");
+      return;
+    }
+    const actionLabel = user.isActive ? "menonaktifkan" : "mengaktifkan kembali";
+    if (!window.confirm(`Apakah Anda yakin ingin ${actionLabel} akun "${user.name}" (@${user.username})?`)) {
+      return;
+    }
+
     try {
       const res = await fetch(`/api/users/${user.id}`, {
         method: "PUT",
@@ -75,11 +97,13 @@ export default function UserManagementClient({ initialUsers }: { initialUsers: U
         body: JSON.stringify({ isActive: !user.isActive }),
       });
 
-      if (!res.ok) throw new Error("Gagal mengubah status");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Gagal mengubah status");
 
-      setUsers(
-        users.map((u) => (u.id === user.id ? { ...u, isActive: !user.isActive } : u))
+      setUsers((prev) =>
+        prev.map((u) => (u.id === user.id ? { ...u, isActive: !user.isActive } : u))
       );
+      router.refresh();
     } catch (err: any) {
       alert(err.message);
     }
@@ -207,16 +231,22 @@ export default function UserManagementClient({ initialUsers }: { initialUsers: U
                         )}
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <button
-                          onClick={() => handleToggleStatus(u)}
-                          className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
-                            u.isActive
-                              ? "text-rose-600 border-rose-200 hover:bg-rose-50"
-                              : "text-emerald-600 border-emerald-200 hover:bg-emerald-50"
-                          }`}
-                        >
-                          {u.isActive ? "Nonaktifkan" : "Aktifkan"}
-                        </button>
+                        {currentUserId && u.id === currentUserId ? (
+                          <span className="text-[11px] font-semibold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-100">
+                            Akun Anda
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => handleToggleStatus(u)}
+                            className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${
+                              u.isActive
+                                ? "text-rose-600 border-rose-200 hover:bg-rose-50"
+                                : "text-emerald-600 border-emerald-200 hover:bg-emerald-50"
+                            }`}
+                          >
+                            {u.isActive ? "Nonaktifkan" : "Aktifkan"}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

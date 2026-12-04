@@ -1,6 +1,9 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 import {
   SmartphoneNfc,
   Plus,
@@ -55,22 +58,9 @@ function formatRupiah(amount: number): string {
   return "Rp " + (amount || 0).toLocaleString("id-ID");
 }
 
-const getTodayString = () => {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-};
+const getTodayString = () => getWIBDateString();
 
-const getYesterdayString = () => {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-};
+const getYesterdayString = () => shiftWIBDateString(getWIBDateString(), -1);
 
 const formatIndoDate = (dateStr: string) => {
   if (!dateStr) return "";
@@ -97,9 +87,19 @@ export default function DigitalClient({
   cashierName,
   userRole = "CASHIER",
 }: DigitalClientProps) {
+  const router = useRouter();
+
   // Types state
   const [types, setTypes] = useState<string[]>(initialTypes);
   const [selectedType, setSelectedType] = useState<string>(initialTypes[0] || "TOP-UP");
+
+  useEffect(() => {
+    setTypes(initialTypes);
+  }, [initialTypes]);
+
+  useEffect(() => {
+    setTransactions(initialTransactions);
+  }, [initialTransactions]);
 
   // Date selection state (Mode Rekap Mundur / Tanggal Lampau)
   const [selectedRecordDate, setSelectedRecordDate] = useState<string>(getTodayString);
@@ -143,6 +143,7 @@ export default function DigitalClient({
     status: "SUCCESS",
   });
   const [correctionLoading, setCorrectionLoading] = useState(false);
+  const [correctionError, setCorrectionError] = useState<string | null>(null);
 
   // Modal Pembatalan / Hapus Transaksi Digital
   const [trxToDelete, setTrxToDelete] = useState<DigitalTransaction | null>(null);
@@ -154,12 +155,15 @@ export default function DigitalClient({
   const handleExportExcel = async () => {
     setExportLoading(true);
     try {
-      let query = "";
-      if (viewMode === "DATE") {
-        query = `?startDate=${selectedRecordDate}&endDate=${selectedRecordDate}`;
+      const query =
+        viewMode === "DATE"
+          ? `?startDate=${encodeURIComponent(selectedRecordDate)}&endDate=${encodeURIComponent(selectedRecordDate)}`
+          : `?startDate=2020-01-01&endDate=${encodeURIComponent(getTodayString())}`;
+      const res = await fetch(`/api/reports/export${query}`, { cache: "no-store" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Gagal mengunduh laporan Excel");
       }
-      const res = await fetch(`/api/reports/export${query}`);
-      if (!res.ok) throw new Error("Gagal mengunduh laporan Excel");
 
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
@@ -178,30 +182,43 @@ export default function DigitalClient({
   };
 
   // Function to refresh transactions from backend
-  const refreshTransactionsData = async (dateParam = selectedRecordDate, mode = viewMode) => {
-    try {
-      setFetching(true);
-      let url = "/api/digital/transactions";
-      if (mode === "ALL") {
-        url += "?limit=300";
-      } else {
-        url += `?date=${dateParam}&limit=500`;
+  const refreshTransactionsData = useCallback(
+    async (dateParam = selectedRecordDate, mode = viewMode, silent = false) => {
+      try {
+        if (!silent) setFetching(true);
+        const ts = Date.now();
+        let url = "/api/digital/transactions";
+        if (mode === "ALL") {
+          url += `?limit=300&_t=${ts}`;
+        } else {
+          url += `?date=${encodeURIComponent(dateParam)}&limit=500&_t=${ts}`;
+        }
+        const res = await fetch(url, { cache: "no-store" });
+        const data = await res.json();
+        if (data.transactions) {
+          setTransactions(data.transactions);
+        }
+      } catch (err) {
+        console.error("Gagal mengambil data transaksi digital:", err);
+      } finally {
+        if (!silent) setFetching(false);
       }
-      const res = await fetch(url);
-      const data = await res.json();
-      if (data.transactions) {
-        setTransactions(data.transactions);
-      }
-    } catch (err) {
-      console.error("Gagal mengambil data transaksi digital:", err);
-    } finally {
-      setFetching(false);
-    }
-  };
+    },
+    [selectedRecordDate, viewMode]
+  );
 
   useEffect(() => {
     refreshTransactionsData(selectedRecordDate, viewMode);
-  }, [selectedRecordDate, viewMode]);
+  }, [selectedRecordDate, viewMode, refreshTransactionsData]);
+
+  const handleSilentRefresh = useCallback(() => {
+    refreshTransactionsData(selectedRecordDate, viewMode, true);
+  }, [selectedRecordDate, viewMode, refreshTransactionsData]);
+
+  useLiveSync(handleSilentRefresh, {
+    intervalMs: 15000,
+    paused: isCorrectionModalOpen || isAddTypeOpen || !!trxToDelete || loading,
+  });
 
   // Calculate numbers for active form
   const numNominal = parseFloat(nominal.replace(/[^0-9]/g, "")) || 0;
@@ -276,8 +293,8 @@ export default function DigitalClient({
       const customerPayVal = trx.sellingPrice || (nominalVal + adminVal);
 
       if (summaryPaymentFilter === "ALL" || summaryPaymentFilter === method) {
-        map[cat].count += 1;
         if (isCountable) {
+          map[cat].count += 1;
           map[cat].totalNominal += nominalVal;
           map[cat].totalAdmin += adminVal;
           if (method === "QRIS") {
@@ -297,6 +314,7 @@ export default function DigitalClient({
   // Overall totals
   const overallTotals = useMemo(() => {
     let count = 0;
+    let totalCountAll = 0;
     let totalNominal = 0;
     let totalAdmin = 0;
     let cashCount = 0;
@@ -306,32 +324,33 @@ export default function DigitalClient({
 
     dateFilteredTransactions.forEach((trx) => {
       const isCountable = trx.status !== "FAILED" && trx.status !== "REFUNDED";
+      if (!isCountable) return;
+
       const nominalVal = trx.costPrice > 0 ? trx.costPrice : Math.max(0, (trx.sellingPrice || 0) - (trx.profit || 0));
       const adminVal = trx.profit || 0;
       const customerPayVal = trx.sellingPrice || (nominalVal + adminVal);
       const method = (trx.paymentMethod || "CASH").toUpperCase();
 
+      totalCountAll += 1;
+
       if (summaryPaymentFilter === "ALL" || summaryPaymentFilter === method) {
         count += 1;
-        if (isCountable) {
-          totalNominal += nominalVal;
-          totalAdmin += adminVal;
-        }
+        totalNominal += nominalVal;
+        totalAdmin += adminVal;
       }
 
-      if (isCountable) {
-        if (method === "QRIS") {
-          qrisCount += 1;
-          qrisTotal += customerPayVal;
-        } else {
-          cashCount += 1;
-          cashTotal += customerPayVal;
-        }
+      if (method === "QRIS") {
+        qrisCount += 1;
+        qrisTotal += customerPayVal;
+      } else {
+        cashCount += 1;
+        cashTotal += customerPayVal;
       }
     });
 
     return {
       count,
+      totalCountAll,
       totalNominal,
       totalAdmin,
       cashCount,
@@ -415,8 +434,10 @@ export default function DigitalClient({
       setNominal("");
       setNotes("");
 
-      // Refresh list
-      await refreshTransactionsData(selectedRecordDate, viewMode);
+      // Refresh list & broadcast live sync
+      await refreshTransactionsData(selectedRecordDate, viewMode, true);
+      router.refresh();
+      notifyDataChanged("digital");
 
       setTimeout(() => setSuccessMessage(null), 6000);
     } catch (err: any) {
@@ -447,7 +468,10 @@ export default function DigitalClient({
     const timeStr = formatterTime.format(new Date(trx.createdAt));
 
     const baseNominal = trx.costPrice > 0 ? trx.costPrice : Math.max(0, (trx.sellingPrice || 0) - (trx.profit || 0));
-    const baseAdmin = trx.profit || 0;
+    const baseAdmin =
+      trx.profit > 0
+        ? trx.profit
+        : Math.max(0, (trx.sellingPrice || 0) - (trx.costPrice || 0));
 
     setCorrectionForm({
       category: trx.digitalProduct?.category || "TOP-UP",
@@ -455,12 +479,12 @@ export default function DigitalClient({
       adminFee: baseAdmin.toLocaleString("id-ID"),
       paymentMethod: ((trx.paymentMethod || "CASH").toUpperCase() === "QRIS" ? "QRIS" : "CASH") as "CASH" | "QRIS",
       destinationNumber: trx.destinationNumber !== "-" ? trx.destinationNumber : "",
-      notes: trx.notes || "",
+      notes: trx.notes || (trx.destinationNumber && trx.destinationNumber !== "-" ? trx.destinationNumber : ""),
       date: dateStr,
       time: timeStr,
       status: trx.status || "SUCCESS",
     });
-    setErrorMessage(null);
+    setCorrectionError(null);
     setIsCorrectionModalOpen(true);
   };
 
@@ -473,14 +497,15 @@ export default function DigitalClient({
     const rawAdminFee = parseFloat(correctionForm.adminFee.replace(/[^0-9]/g, "")) || 0;
 
     if (rawNominal <= 0) {
-      setErrorMessage("Nominal transaksi harus lebih dari 0");
+      setCorrectionError("Nominal transaksi harus lebih dari 0");
       return;
     }
 
     setCorrectionLoading(true);
-    setErrorMessage(null);
+    setCorrectionError(null);
 
     try {
+      const trimmedNotes = correctionForm.notes.trim();
       const res = await fetch(`/api/digital/transactions/${selectedCorrectionTrx.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -489,8 +514,8 @@ export default function DigitalClient({
           nominal: rawNominal,
           adminFee: rawAdminFee,
           paymentMethod: correctionForm.paymentMethod,
-          destinationNumber: correctionForm.destinationNumber,
-          notes: correctionForm.notes,
+          destinationNumber: trimmedNotes || correctionForm.destinationNumber.trim() || "-",
+          notes: trimmedNotes,
           date: correctionForm.date,
           time: correctionForm.time,
           status: correctionForm.status,
@@ -504,11 +529,13 @@ export default function DigitalClient({
       setIsCorrectionModalOpen(false);
       setSelectedCorrectionTrx(null);
 
-      await refreshTransactionsData(selectedRecordDate, viewMode);
+      await refreshTransactionsData(selectedRecordDate, viewMode, true);
+      router.refresh();
+      notifyDataChanged("digital");
 
       setTimeout(() => setSuccessMessage(null), 6000);
     } catch (err: any) {
-      setErrorMessage(err.message);
+      setCorrectionError(err.message);
     } finally {
       setCorrectionLoading(false);
     }
@@ -531,7 +558,9 @@ export default function DigitalClient({
       setSuccessMessage(data.message || `Transaksi ${trxToDelete.trxNumber} berhasil dibatalkan!`);
       setTrxToDelete(null);
 
-      await refreshTransactionsData(selectedRecordDate, viewMode);
+      await refreshTransactionsData(selectedRecordDate, viewMode, true);
+      router.refresh();
+      notifyDataChanged("digital");
 
       setTimeout(() => setSuccessMessage(null), 6000);
     } catch (err: any) {
@@ -566,6 +595,8 @@ export default function DigitalClient({
       setSelectedType(added);
       setNewTypeName("");
       setIsAddTypeOpen(false);
+      router.refresh();
+      notifyDataChanged("digital");
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -589,6 +620,8 @@ export default function DigitalClient({
       if (selectedType === typeName) {
         setSelectedType(remaining[0] || "TOP-UP");
       }
+      router.refresh();
+      notifyDataChanged("digital");
     } catch (err: any) {
       alert(err.message);
     }
@@ -786,16 +819,18 @@ export default function DigitalClient({
             <RefreshCw className={`w-4 h-4 ${fetching ? "animate-spin text-indigo-600" : ""}`} />
           </button>
 
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            disabled={exportLoading}
-            title="Ekspor laporan Excel untuk periode tanggal ini"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>{exportLoading ? "Mengekspor..." : "Export Excel"}</span>
-          </button>
+          {userRole === "OWNER" && (
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={exportLoading}
+              title="Ekspor laporan Excel untuk periode tanggal ini"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl text-xs font-bold shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>{exportLoading ? "Mengekspor..." : "Export Excel"}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1209,7 +1244,7 @@ export default function DigitalClient({
                         : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200/80"
                     }`}
                   >
-                    Semua ({overallTotals.count})
+                    Semua ({overallTotals.totalCountAll})
                   </button>
                   <button
                     type="button"
@@ -1259,8 +1294,8 @@ export default function DigitalClient({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {types.map((type) => {
-                      const data = summaryByType[type.toUpperCase()] || {
+                    {Object.keys(summaryByType).map((type) => {
+                      const data = summaryByType[type] || {
                         count: 0,
                         totalNominal: 0,
                         totalAdmin: 0,
@@ -1419,11 +1454,13 @@ export default function DigitalClient({
                       filteredDetails.map((t) => {
                         const trxDate = new Date(t.createdAt);
                         const dateFormatted = trxDate.toLocaleDateString("id-ID", {
+                          timeZone: "Asia/Jakarta",
                           day: "numeric",
                           month: "short",
                           year: "numeric",
                         });
                         const timeFormatted = trxDate.toLocaleTimeString("id-ID", {
+                          timeZone: "Asia/Jakarta",
                           hour: "2-digit",
                           minute: "2-digit",
                         });
@@ -1525,9 +1562,9 @@ export default function DigitalClient({
               </button>
             </div>
 
-            {errorMessage && (
+            {correctionError && (
               <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-2xl">
-                {errorMessage}
+                {correctionError}
               </div>
             )}
 

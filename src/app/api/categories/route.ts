@@ -8,6 +8,8 @@ const categorySchema = z.object({
   description: z.string().optional(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   try {
     const categories = await prisma.category.findMany({

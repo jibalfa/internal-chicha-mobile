@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   History,
   Search,
@@ -36,6 +37,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
+import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 import {
   printerManager,
   buildSaleReceiptBuffer,
@@ -120,15 +123,9 @@ interface TransactionsClientProps {
   };
 }
 
-// Helper to format Date to YYYY-MM-DD
-function formatDateToInput(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 export function TransactionsClient({ user, storeSetting }: TransactionsClientProps) {
+  const router = useRouter();
+
   // Query Filters State
   const [trxType, setTrxType] = useState<"POS" | "DIGITAL">("POS");
   const [paymentMethod, setPaymentMethod] = useState<string>("ALL");
@@ -137,8 +134,8 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
 
   // Date Range Presets: today, yesterday, 7days, 30days, thisMonth, all, custom
   const [datePreset, setDatePreset] = useState<string>("today");
-  const [startDate, setStartDate] = useState<string>(formatDateToInput(new Date()));
-  const [endDate, setEndDate] = useState<string>(formatDateToInput(new Date()));
+  const [startDate, setStartDate] = useState<string>(() => getWIBDateString());
+  const [endDate, setEndDate] = useState<string>(() => getWIBDateString());
 
   // Pagination State
   const [page, setPage] = useState<number>(1);
@@ -169,6 +166,8 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
   const [selectedTransaction, setSelectedTransaction] = useState<TransactionRecord | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState<boolean>(false);
   const [isPrinterModalOpen, setIsPrinterModalOpen] = useState<boolean>(false);
+  const [printerConnecting, setPrinterConnecting] = useState<boolean>(false);
+  const [printerError, setPrinterError] = useState<string | null>(null);
   const [printing, setPrinting] = useState<boolean>(false);
   const [printFeedback, setPrintFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [printerConnected, setPrinterConnected] = useState<boolean>(false);
@@ -209,7 +208,6 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
   // Catalog for adding items in edit modal
   const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
   const [catalogVouchers, setCatalogVouchers] = useState<any[]>([]);
-  const [isCatalogLoaded, setIsCatalogLoaded] = useState<boolean>(false);
   const [selectedCatalogItemKey, setSelectedCatalogItemKey] = useState<string>("");
 
   // Cancel Transaction state
@@ -237,36 +235,29 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
     });
   }, []);
 
-  // Handle Date Preset Changes
+  // Handle Date Preset Changes (WIB)
   const applyDatePreset = (preset: string) => {
     setDatePreset(preset);
     setPage(1);
-    const now = new Date();
+    const todayWIB = getWIBDateString();
 
     if (preset === "today") {
-      const todayStr = formatDateToInput(now);
-      setStartDate(todayStr);
-      setEndDate(todayStr);
+      setStartDate(todayWIB);
+      setEndDate(todayWIB);
     } else if (preset === "yesterday") {
-      const y = new Date();
-      y.setDate(now.getDate() - 1);
-      const yStr = formatDateToInput(y);
+      const yStr = shiftWIBDateString(todayWIB, -1);
       setStartDate(yStr);
       setEndDate(yStr);
     } else if (preset === "7days") {
-      const past = new Date();
-      past.setDate(now.getDate() - 6);
-      setStartDate(formatDateToInput(past));
-      setEndDate(formatDateToInput(now));
+      setStartDate(shiftWIBDateString(todayWIB, -6));
+      setEndDate(todayWIB);
     } else if (preset === "30days") {
-      const past = new Date();
-      past.setDate(now.getDate() - 29);
-      setStartDate(formatDateToInput(past));
-      setEndDate(formatDateToInput(now));
+      setStartDate(shiftWIBDateString(todayWIB, -29));
+      setEndDate(todayWIB);
     } else if (preset === "thisMonth") {
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-      setStartDate(formatDateToInput(firstDay));
-      setEndDate(formatDateToInput(now));
+      const firstOfMonth = `${todayWIB.slice(0, 7)}-01`;
+      setStartDate(firstOfMonth);
+      setEndDate(todayWIB);
     } else if (preset === "all") {
       setStartDate("");
       setEndDate("");
@@ -274,8 +265,8 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
   };
 
   // Fetch Transactions API
-  const fetchTransactions = useCallback(async () => {
-    setLoading(true);
+  const fetchTransactions = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
 
     try {
@@ -299,8 +290,11 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
       if (endDate) {
         params.set("endDate", endDate);
       }
+      params.set("_t", String(Date.now()));
 
-      const res = await fetch(`/api/transactions?${params.toString()}`);
+      const res = await fetch(`/api/transactions?${params.toString()}`, {
+        cache: "no-store",
+      });
       const json = await res.json();
 
       if (!res.ok) {
@@ -332,13 +326,56 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
       console.error("fetchTransactions error:", err);
       setError(err.message || "Gagal memuat data transaksi.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [page, limit, trxType, paymentMethod, debouncedSearch, startDate, endDate]);
 
   useEffect(() => {
     fetchTransactions();
   }, [fetchTransactions]);
+
+  const handleSilentRefresh = useCallback(() => {
+    fetchTransactions(true);
+  }, [fetchTransactions]);
+
+  useLiveSync(handleSilentRefresh, {
+    intervalMs: 15000,
+    paused:
+      isEditModalOpen ||
+      isCancelModalOpen ||
+      isSettleModalOpen ||
+      isPrinterModalOpen,
+  });
+
+  const handleConnectSerial = async () => {
+    setPrinterConnecting(true);
+    setPrinterError(null);
+    const res = await printerManager.connectSerial();
+    setPrinterConnecting(false);
+    if (res.success) {
+      setPrinterConnected(true);
+      setIsPrinterModalOpen(false);
+      setPrintFeedback({ type: "success", text: `Printer ${res.deviceName || "Serial/USB"} terhubung!` });
+      setTimeout(() => setPrintFeedback(null), 4000);
+    } else {
+      setPrinterError(res.error || "Gagal menghubungkan printer Serial/USB");
+    }
+  };
+
+  const handleConnectBluetooth = async () => {
+    setPrinterConnecting(true);
+    setPrinterError(null);
+    const res = await printerManager.connectBluetooth();
+    setPrinterConnecting(false);
+    if (res.success) {
+      setPrinterConnected(true);
+      setIsPrinterModalOpen(false);
+      setPrintFeedback({ type: "success", text: `Printer ${res.deviceName || "Bluetooth"} terhubung!` });
+      setTimeout(() => setPrintFeedback(null), 4000);
+    } else {
+      setPrinterError(res.error || "Gagal menghubungkan printer Bluetooth");
+    }
+  };
 
   // Handle 1-Click Thermal Receipt Reprint
   const handleReprintThermal = async (trx: TransactionRecord) => {
@@ -359,6 +396,7 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
         cashierName: trx.cashier?.name || user.name,
         paymentMethod: trx.paymentMethod || "CASH",
         paymentStatus: trx.paymentStatus,
+        paidMethod: trx.paidMethod || undefined,
         customerName: trx.customerName || undefined,
         dueDate: trx.dueDate || undefined,
         totalAmount: trx.totalAmount,
@@ -416,10 +454,15 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
 
     setSettleLoading(true);
     try {
+      const remaining = Math.max(
+        0,
+        selectedSettleTrx.finalAmount - (selectedSettleTrx.cashGiven || 0)
+      );
       const res = await fetch(`/api/sales/${selectedSettleTrx.id}/settle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          amount: remaining,
           paidMethod: settlePaidMethod,
           notes: settleNotes,
         }),
@@ -450,7 +493,9 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
         );
       }
 
-      fetchTransactions();
+      await fetchTransactions(true);
+      router.refresh();
+      notifyDataChanged("sales");
     } catch (err: any) {
       alert(err.message || "Gagal mencatat pelunasan");
     } finally {
@@ -458,19 +503,18 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
     }
   };
 
-  // Load Catalog Products & Vouchers
+  // Load Catalog Products & Vouchers (always fresh stock)
   const loadCatalog = async () => {
-    if (isCatalogLoaded) return;
     try {
+      const ts = Date.now();
       const [pRes, vRes] = await Promise.all([
-        fetch("/api/products"),
-        fetch("/api/vouchers"),
+        fetch(`/api/products?_t=${ts}`, { cache: "no-store" }),
+        fetch(`/api/vouchers?_t=${ts}`, { cache: "no-store" }),
       ]);
       const pData = await pRes.json();
       const vData = await vRes.json();
       setCatalogProducts(pData.products || []);
       setCatalogVouchers(vData.vouchers || []);
-      setIsCatalogLoaded(true);
     } catch (err) {
       console.error("Gagal memuat katalog untuk edit:", err);
     }
@@ -642,8 +686,10 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
       });
       setTimeout(() => setPrintFeedback(null), 4000);
 
-      // Refresh table
-      fetchTransactions();
+      // Refresh table & notify live sync
+      await fetchTransactions(true);
+      router.refresh();
+      notifyDataChanged("sales");
       if (selectedTransaction?.id === selectedEditTrx.id) {
         setSelectedTransaction(null);
         setIsDetailModalOpen(false);
@@ -691,7 +737,9 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
       });
       setTimeout(() => setPrintFeedback(null), 5000);
 
-      fetchTransactions();
+      await fetchTransactions(true);
+      router.refresh();
+      notifyDataChanged("sales");
       if (selectedTransaction?.id === selectedCancelTrx.id) {
         setSelectedTransaction(null);
         setIsDetailModalOpen(false);
@@ -740,6 +788,7 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
         <button
           onClick={() => {
             setTrxType("POS");
+            setPaymentMethod("ALL");
             setPage(1);
           }}
           className={`flex items-center gap-2 px-5 py-3 rounded-2xl text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
@@ -762,6 +811,7 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
         <button
           onClick={() => {
             setTrxType("DIGITAL");
+            setPaymentMethod("ALL");
             setPage(1);
           }}
           className={`flex items-center gap-2 px-5 py-3 rounded-2xl text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
@@ -1156,11 +1206,13 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                 transactions.map((trx) => {
                   const date = new Date(trx.createdAt);
                   const dateStr = date.toLocaleDateString("id-ID", {
+                    timeZone: "Asia/Jakarta",
                     day: "2-digit",
                     month: "short",
                     year: "numeric",
                   });
                   const timeStr = date.toLocaleTimeString("id-ID", {
+                    timeZone: "Asia/Jakarta",
                     hour: "2-digit",
                     minute: "2-digit",
                   });
@@ -1187,6 +1239,7 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                             <span>Lunas:</span>
                             <span>
                               {new Date(trx.paidAt).toLocaleDateString("id-ID", {
+                                timeZone: "Asia/Jakarta",
                                 day: "numeric",
                                 month: "short",
                               })}
@@ -1246,37 +1299,54 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                             <Ban className="w-3 h-3" />
                             <span>DIBATALKAN</span>
                           </span>
-                        ) : trx.paymentMethod === "CASH" ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold">
-                            <Banknote className="w-3 h-3" />
-                            <span>TUNAI</span>
-                          </span>
-                        ) : trx.paymentMethod === "QRIS" ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-extrabold">
-                            <QrCode className="w-3 h-3" />
-                            <span>QRIS</span>
-                          </span>
-                        ) : trx.paymentMethod === "CREDIT" ? (
+                        ) : (
                           <div className="flex flex-col gap-1 items-start">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-extrabold shadow-sm">
-                              <FileText className="w-3 h-3 text-amber-600" />
-                              <span>KREDIT / NOTA</span>
-                            </span>
-                            {trx.paymentStatus === "PAID" ? (
-                              <span className="text-[9px] font-bold text-emerald-600 pl-1">
-                                ● Lunas {trx.paidMethod ? `(${trx.paidMethod === "CASH" ? "Tunai/Laci" : trx.paidMethod})` : "(Tunai/Laci)"}
+                            {trx.paymentMethod === "CASH" ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold">
+                                <Banknote className="w-3 h-3" />
+                                <span>TUNAI</span>
                               </span>
+                            ) : trx.paymentMethod === "QRIS" ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-extrabold">
+                                <QrCode className="w-3 h-3" />
+                                <span>QRIS</span>
+                              </span>
+                            ) : trx.paymentMethod === "CREDIT" ? (
+                              <>
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-extrabold shadow-sm">
+                                  <FileText className="w-3 h-3 text-amber-600" />
+                                  <span>KREDIT / NOTA</span>
+                                </span>
+                                {trx.paymentStatus === "PAID" ? (
+                                  <span className="text-[9px] font-bold text-emerald-600 pl-1">
+                                    ● Lunas {trx.paidMethod ? `(${trx.paidMethod === "CASH" ? "Tunai/Laci" : trx.paidMethod})` : "(Tunai/Laci)"}
+                                  </span>
+                                ) : (
+                                  <span className="text-[9px] font-bold text-rose-600 pl-1">
+                                    ● {trx.paymentStatus === "PARTIAL" ? "Sisa Sebagian" : "Belum Lunas"}
+                                  </span>
+                                )}
+                              </>
                             ) : (
-                              <span className="text-[9px] font-bold text-rose-600 pl-1">
-                                ● {trx.paymentStatus === "PARTIAL" ? "Sisa Sebagian" : "Belum Lunas"}
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-extrabold">
+                                <CreditCard className="w-3 h-3" />
+                                <span>TRANSFER</span>
+                              </span>
+                            )}
+                            {trx.trxType === "DIGITAL" && trx.status && (
+                              <span
+                                className={`text-[9px] font-bold pl-1 ${
+                                  trx.status === "SUCCESS"
+                                    ? "text-emerald-600"
+                                    : trx.status === "PENDING"
+                                    ? "text-amber-600"
+                                    : "text-rose-600"
+                                }`}
+                              >
+                                ● {trx.status === "SUCCESS" ? "Sukses" : trx.status === "PENDING" ? "Pending" : trx.status === "REFUNDED" ? "Refund" : "Gagal"}
                               </span>
                             )}
                           </div>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-extrabold">
-                            <CreditCard className="w-3 h-3" />
-                            <span>TRANSFER</span>
-                          </span>
                         )}
                       </td>
 
@@ -1506,11 +1576,13 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                 <span>Kasir: {selectedTransaction.cashier?.name || user.name}</span>
                 <span>
                   {new Date(selectedTransaction.createdAt).toLocaleDateString("id-ID", {
+                    timeZone: "Asia/Jakarta",
                     day: "2-digit",
                     month: "2-digit",
                     year: "numeric",
                   })}{" "}
                   {new Date(selectedTransaction.createdAt).toLocaleTimeString("id-ID", {
+                    timeZone: "Asia/Jakarta",
                     hour: "2-digit",
                     minute: "2-digit",
                   })}
@@ -1591,7 +1663,8 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                         </span>
                       </div>
                     )}
-                    {selectedTransaction.paymentStatus !== "PAID" && (
+                    {selectedTransaction.paymentStatus !== "PAID" &&
+                      selectedTransaction.paymentStatus !== "CANCELLED" && (
                       <div className="space-y-1.5">
                         <div className="flex justify-between font-bold text-rose-600">
                           <span>Sisa Tagihan:</span>
@@ -2071,6 +2144,25 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                         </div>
                       </div>
                     )}
+                    {editPaymentMethod === "CREDIT" && (
+                      <div className="space-y-1.5 pt-2 border-t border-dashed border-amber-200">
+                        <div className="flex justify-between items-center">
+                          <span className="text-amber-800 font-semibold">Uang Muka / DP (Rp):</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={finalAmt}
+                            value={editCashGiven}
+                            onChange={(e) => setEditCashGiven(Math.max(0, parseFloat(e.target.value) || 0))}
+                            className="w-32 px-2 py-1 text-xs font-bold text-amber-900 bg-white border border-amber-300 rounded-xl focus:ring-2 focus:ring-amber-500 text-right"
+                          />
+                        </div>
+                        <div className="flex justify-between items-center text-rose-600 font-bold">
+                          <span>Sisa Piutang Nota:</span>
+                          <span>{formatRupiah(Math.max(0, finalAmt - editCashGiven))}</span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -2094,10 +2186,15 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                         key={m.key}
                         type="button"
                         onClick={() => {
+                          const prevMethod = editPaymentMethod;
                           setEditPaymentMethod(m.key as any);
-                          if (m.key !== "CASH" && m.key !== "CREDIT") {
-                            const subtotal = editItems.reduce((acc, it) => acc + it.subtotal, 0);
-                            const finalAmt = Math.max(0, subtotal - (editDiscount || 0));
+                          const subtotal = editItems.reduce((acc, it) => acc + it.subtotal, 0);
+                          const finalAmt = Math.max(0, subtotal - (editDiscount || 0));
+                          if (m.key === "CREDIT" && prevMethod !== "CREDIT") {
+                            setEditCashGiven(0);
+                          } else if (m.key === "CASH" && prevMethod === "CREDIT") {
+                            setEditCashGiven(finalAmt);
+                          } else if (m.key !== "CASH" && m.key !== "CREDIT") {
                             setEditCashGiven(finalAmt);
                           }
                         }}
@@ -2119,10 +2216,11 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Nama Pelanggan (Opsional)
+                    Nama Pelanggan {editPaymentMethod === "CREDIT" ? "(Wajib untuk Nota)" : "(Opsional)"}
                   </label>
                   <input
                     type="text"
+                    required={editPaymentMethod === "CREDIT"}
                     value={editCustomerName}
                     onChange={(e) => setEditCustomerName(e.target.value)}
                     placeholder="Contoh: Bpk. Joko"
@@ -2276,6 +2374,86 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* MODAL HUBUNGKAN PRINTER THERMAL */}
+      {isPrinterModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 p-6 space-y-4 animate-in zoom-in-95">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <Printer className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-slate-900 text-base">Hubungkan Printer Thermal</h3>
+                  <p className="text-xs text-slate-400">Pilih koneksi untuk cetak ulang struk</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPrinterModalOpen(false);
+                  setPrinterError(null);
+                }}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            {printerError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>{printerError}</span>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={printerConnecting}
+                onClick={handleConnectSerial}
+                className="w-full p-3.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-2xl flex items-center gap-3 text-left transition-all disabled:opacity-50"
+              >
+                <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Cable className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="font-bold text-slate-900 text-xs">USB / Bluetooth Serial (COM Port)</p>
+                  <p className="text-[11px] text-slate-500">Direkomendasikan untuk PC/Laptop Windows</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={printerConnecting}
+                onClick={handleConnectBluetooth}
+                className="w-full p-3.5 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-2xl flex items-center gap-3 text-left transition-all disabled:opacity-50"
+              >
+                <div className="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0">
+                  <Bluetooth className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="font-bold text-slate-900 text-xs">Bluetooth BLE Langsung</p>
+                  <p className="text-[11px] text-slate-500">Direkomendasikan untuk Android / Printer BLE</p>
+                </div>
+              </button>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPrinterModalOpen(false);
+                  setPrinterError(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         </div>
       )}

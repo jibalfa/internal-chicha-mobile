@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
+import { createWIBDateTime, getWIBPeriodRange } from "@/lib/wibTime";
+
+export const dynamic = "force-dynamic";
 
 const createExpenseSchema = z.object({
   date: z.string().optional(),
@@ -34,23 +37,59 @@ export async function GET(request: NextRequest) {
     const where: any = {};
     if (category && category !== "ALL") where.category = category;
     if (startDate && endDate) {
+      const range = getWIBPeriodRange("CUSTOM", startDate, endDate);
       where.date = {
-        gte: new Date(startDate),
-        lte: new Date(endDate),
+        gte: range.startDate,
+        lte: range.endDate,
       };
     }
 
-    const expenses = await prisma.expense.findMany({
-      where,
-      include: {
-        createdBy: { select: { id: true, name: true, role: true } },
-      },
-      orderBy: { date: "desc" },
-    });
+    const todayRange = getWIBPeriodRange("TODAY");
+    const monthRange = getWIBPeriodRange("THIS_MONTH");
+
+    const [expenses, totalCount, todayAgg, monthGroup] = await Promise.all([
+      prisma.expense.findMany({
+        where,
+        include: {
+          createdBy: { select: { id: true, name: true, role: true } },
+        },
+        orderBy: { date: "desc" },
+        take: 300,
+      }),
+      prisma.expense.count(),
+      prisma.expense.aggregate({
+        where: { date: { gte: todayRange.startDate, lte: todayRange.endDate } },
+        _sum: { amount: true },
+        _count: { id: true },
+      }),
+      prisma.expense.groupBy({
+        by: ["category"],
+        where: { date: { gte: monthRange.startDate, lte: monthRange.endDate } },
+        _sum: { amount: true },
+        _count: { id: true },
+      }),
+    ]);
 
     const totalAmount = expenses.reduce((sum, e) => sum + e.amount, 0);
+    const monthTotal = monthGroup.reduce((sum, g) => sum + (g._sum.amount || 0), 0);
+    const monthCount = monthGroup.reduce((sum, g) => sum + g._count.id, 0);
+    const topGroup = [...monthGroup].sort(
+      (a, b) => (b._sum.amount || 0) - (a._sum.amount || 0)
+    )[0];
 
-    return NextResponse.json({ expenses, totalAmount });
+    return NextResponse.json({
+      expenses,
+      totalAmount,
+      summary: {
+        totalCount,
+        todayTotal: todayAgg._sum.amount || 0,
+        todayCount: todayAgg._count.id || 0,
+        monthTotal,
+        monthCount,
+        topCategory: topGroup?.category || null,
+        topCategoryAmount: topGroup?._sum.amount || 0,
+      },
+    });
   } catch (error) {
     console.error("GET Expenses Error:", error);
     return NextResponse.json({ error: "Gagal mengambil data pengeluaran" }, { status: 500 });
@@ -74,7 +113,7 @@ export async function POST(request: NextRequest) {
 
     const expense = await prisma.expense.create({
       data: {
-        date: date ? new Date(date) : new Date(),
+        date: date ? createWIBDateTime(date) : new Date(),
         category,
         description: description.trim(),
         amount,

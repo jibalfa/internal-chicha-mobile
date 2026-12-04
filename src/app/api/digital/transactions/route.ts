@@ -5,13 +5,14 @@ import { calculateDigitalProfit } from "@/lib/calculations";
 import { createWIBDateTime, getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
 import { z } from "zod";
 
+export const dynamic = "force-dynamic";
 
-// Helper to generate transaction number: DGT-YYYYMMDD-XXXX
-async function generateDigitalTrxNumber(targetDate: Date = new Date()): Promise<string> {
+// Helper to generate transaction number: DGT-YYYYMMDD-XXXX (WIB)
+async function generateDigitalTrxNumber(tx: any, targetDate: Date = new Date(), offset = 0): Promise<string> {
   const dateStr = getWIBDateString(targetDate).replace(/-/g, "");
   const prefix = `DGT-${dateStr}`;
 
-  const lastTrx = await prisma.digitalTransaction.findFirst({
+  const lastTrx = await tx.digitalTransaction.findFirst({
     where: { trxNumber: { startsWith: prefix } },
     orderBy: { trxNumber: "desc" },
   });
@@ -25,7 +26,7 @@ async function generateDigitalTrxNumber(targetDate: Date = new Date()): Promise<
     }
   }
 
-  return `${prefix}-${String(counter).padStart(4, "0")}`;
+  return `${prefix}-${String(counter + offset).padStart(4, "0")}`;
 }
 
 const createDigitalTransactionSchema = z.object({
@@ -49,7 +50,7 @@ export async function GET(request: NextRequest) {
     const paymentMethod = searchParams.get("paymentMethod");
     const search = searchParams.get("search")?.trim() || "";
     const dateParam = searchParams.get("date");
-    const limit = parseInt(searchParams.get("limit") || "100", 10);
+    const limit = Math.min(500, Math.max(1, parseInt(searchParams.get("limit") || "100", 10) || 100));
 
     const where: any = {};
     if (status && status !== "ALL") where.status = status;
@@ -61,10 +62,11 @@ export async function GET(request: NextRequest) {
     }
     if (search) {
       where.OR = [
-        { trxNumber: { contains: search } },
-        { destinationNumber: { contains: search } },
-        { notes: { contains: search } },
-        { digitalProduct: { category: { contains: search } } },
+        { trxNumber: { contains: search, mode: "insensitive" } },
+        { destinationNumber: { contains: search, mode: "insensitive" } },
+        { notes: { contains: search, mode: "insensitive" } },
+        { digitalProduct: { category: { contains: search, mode: "insensitive" } } },
+        { digitalProduct: { name: { contains: search, mode: "insensitive" } } },
       ];
     }
 
@@ -139,8 +141,8 @@ export async function POST(request: NextRequest) {
       let genericProduct = await prisma.digitalProduct.findFirst({
         where: {
           category: cleanCat,
-          name: `Transaksi ${cleanCat}`,
         },
+        orderBy: [{ isActive: "desc" }, { createdAt: "asc" }],
       });
 
       if (!genericProduct) {
@@ -152,14 +154,20 @@ export async function POST(request: NextRequest) {
             nominal: 0,
             costPrice: 0,
             sellingPrice: 0,
+            isActive: true,
           },
+        });
+      } else if (!genericProduct.isActive) {
+        genericProduct = await prisma.digitalProduct.update({
+          where: { id: genericProduct.id },
+          data: { isActive: true },
         });
       }
 
       targetProductId = genericProduct.id;
       costPrice = cleanNominal;
       sellingPrice = cleanNominal + cleanAdminFee;
-      profit = (status === "FAILED" || status === "REFUNDED") ? 0 : cleanAdminFee;
+      profit = calculateDigitalProfit(sellingPrice, costPrice, status);
     } else if (digitalProductId) {
       const product = await prisma.digitalProduct.findUnique({
         where: { id: digitalProductId },
@@ -176,27 +184,39 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Kategori atau produk digital wajib ditentukan" }, { status: 400 });
     }
 
-    const trxNumber = await generateDigitalTrxNumber(recordDate);
-
-    const transaction = await prisma.digitalTransaction.create({
-      data: {
-        trxNumber,
-        digitalProductId: targetProductId!,
-        destinationNumber: destinationNumber?.trim() || notes?.trim() || "-",
-        costPrice,
-        sellingPrice,
-        profit,
-        paymentMethod: paymentMethod || "CASH",
-        status,
-        notes: notes?.trim() || null,
-        cashierId: session.userId,
-        createdAt: recordDate,
-      } as any,
-      include: {
-        digitalProduct: true,
-        cashier: { select: { id: true, name: true } },
-      },
-    });
+    let transaction: any = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        transaction = await prisma.$transaction(async (tx) => {
+          const trxNumber = await generateDigitalTrxNumber(tx, recordDate, attempt);
+          return await tx.digitalTransaction.create({
+            data: {
+              trxNumber,
+              digitalProductId: targetProductId!,
+              destinationNumber: destinationNumber?.trim() || notes?.trim() || "-",
+              costPrice,
+              sellingPrice,
+              profit,
+              paymentMethod: paymentMethod || "CASH",
+              status,
+              notes: notes?.trim() || null,
+              cashierId: session.userId,
+              createdAt: recordDate,
+            } as any,
+            include: {
+              digitalProduct: true,
+              cashier: { select: { id: true, name: true } },
+            },
+          });
+        });
+        break;
+      } catch (err: any) {
+        if (err?.code === "P2002" && attempt < 4) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     return NextResponse.json({ success: true, transaction }, { status: 201 });
   } catch (error) {

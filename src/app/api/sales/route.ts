@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
+import { getWIBDateString } from "@/lib/wibTime";
 import { z } from "zod";
+
+export const dynamic = "force-dynamic";
 
 const saleItemSchema = z.object({
   itemType: z.enum(["PRODUCT", "VOUCHER"]),
@@ -26,10 +29,9 @@ const createSaleSchema = z.object({
   dueDate: z.string().optional().nullable(),
 });
 
-// Helper to generate Invoice Number: INV-YYYYMMDD-XXXX
+// Helper to generate Invoice Number: INV-YYYYMMDD-XXXX (WIB)
 async function generateInvoiceNumber(tx: any): Promise<string> {
-  const today = new Date();
-  const dateStr = today.toISOString().slice(0, 10).replace(/-/g, "");
+  const dateStr = getWIBDateString().replace(/-/g, "");
   const prefix = `INV-${dateStr}`;
 
   const lastSale = await tx.sale.findFirst({
@@ -55,7 +57,7 @@ export async function GET(request: NextRequest) {
     const isOwner = session?.role === "OWNER";
 
     const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get("limit") || "50", 10);
+    const limit = Math.min(500, Math.max(1, parseInt(searchParams.get("limit") || "50", 10) || 50));
     const search = searchParams.get("search")?.trim() || "";
     const paymentStatus = searchParams.get("paymentStatus")?.toUpperCase() || "";
 
@@ -142,7 +144,22 @@ export async function POST(request: NextRequest) {
     // Execute atomic transaction for sale and stock deductions with automatic DB retry
     const result = await withDbRetry(async () => {
       return await prisma.$transaction(async (tx) => {
-        // 1. Calculate totals and check stocks
+        // 1. Aggregate quantities per productId/voucherId agar duplikat baris tidak lolos cek stok
+        const totalProductQty = new Map<string, number>();
+        const totalVoucherQty = new Map<string, number>();
+        for (const item of items) {
+          if (item.itemType === "PRODUCT" && item.productId) {
+            totalProductQty.set(item.productId, (totalProductQty.get(item.productId) || 0) + item.quantity);
+          } else if (item.itemType === "VOUCHER" && item.voucherId) {
+            totalVoucherQty.set(item.voucherId, (totalVoucherQty.get(item.voucherId) || 0) + item.quantity);
+          }
+        }
+
+        // Cache stok berjalan per item agar beberapa baris dengan ID sama terpotong akurat berurutan
+        const productStockMap = new Map<string, { record: any; remainingStock: number }>();
+        const voucherStockMap = new Map<string, { record: any; remainingStock: number }>();
+
+        // Calculate totals and check stocks
         let subtotalTotal = 0;
         const verifiedItems: any[] = [];
 
@@ -152,15 +169,21 @@ export async function POST(request: NextRequest) {
 
           if (item.itemType === "PRODUCT") {
             if (!item.productId) throw new Error("Product ID wajib diisi untuk item fisik");
-            const product = await tx.product.findUnique({ where: { id: item.productId } });
-            if (!product) throw new Error(`Produk "${item.itemName}" tidak ditemukan`);
-            if (product.stock < item.quantity) {
-              throw new Error(
-                `Stok produk "${product.name}" tidak mencukupi! Tersedia: ${product.stock}, diminta: ${item.quantity}`
-              );
+            let entry = productStockMap.get(item.productId);
+            if (!entry) {
+              const product = await tx.product.findUnique({ where: { id: item.productId } });
+              if (!product) throw new Error(`Produk "${item.itemName}" tidak ditemukan`);
+              const reqTotal = totalProductQty.get(item.productId) || item.quantity;
+              if (product.stock < reqTotal) {
+                throw new Error(
+                  `Stok produk "${product.name}" tidak mencukupi! Tersedia: ${product.stock}, diminta: ${reqTotal}`
+                );
+              }
+              entry = { record: product, remainingStock: product.stock };
+              productStockMap.set(item.productId, entry);
             }
 
-            const actualCost = product.costPrice;
+            const actualCost = entry.record.costPrice;
             const itemProfit = (item.unitPrice - actualCost) * item.quantity;
 
             verifiedItems.push({
@@ -168,19 +191,24 @@ export async function POST(request: NextRequest) {
               costPrice: actualCost,
               subtotal: itemSubtotal,
               profit: itemProfit,
-              productRecord: product,
             });
           } else if (item.itemType === "VOUCHER") {
             if (!item.voucherId) throw new Error("Voucher ID wajib diisi");
-            const voucher = await tx.voucher.findUnique({ where: { id: item.voucherId } });
-            if (!voucher) throw new Error(`Voucher "${item.itemName}" tidak ditemukan`);
-            if (voucher.stock < item.quantity) {
-              throw new Error(
-                `Stok voucher "${voucher.operator} ${voucher.nominal}" tidak mencukupi! Tersedia: ${voucher.stock}, diminta: ${item.quantity}`
-              );
+            let entry = voucherStockMap.get(item.voucherId);
+            if (!entry) {
+              const voucher = await tx.voucher.findUnique({ where: { id: item.voucherId } });
+              if (!voucher) throw new Error(`Voucher "${item.itemName}" tidak ditemukan`);
+              const reqTotal = totalVoucherQty.get(item.voucherId) || item.quantity;
+              if (voucher.stock < reqTotal) {
+                throw new Error(
+                  `Stok voucher "${voucher.operator} ${voucher.nominal}" tidak mencukupi! Tersedia: ${voucher.stock}, diminta: ${reqTotal}`
+                );
+              }
+              entry = { record: voucher, remainingStock: voucher.stock };
+              voucherStockMap.set(item.voucherId, entry);
             }
 
-            const actualCost = voucher.costPrice;
+            const actualCost = entry.record.costPrice;
             const itemProfit = (item.unitPrice - actualCost) * item.quantity;
 
             verifiedItems.push({
@@ -188,7 +216,6 @@ export async function POST(request: NextRequest) {
               costPrice: actualCost,
               subtotal: itemSubtotal,
               profit: itemProfit,
-              voucherRecord: voucher,
             });
           }
         }
@@ -259,7 +286,14 @@ export async function POST(request: NextRequest) {
             paymentStatus,
             dueDate: dueDate ? new Date(dueDate) : null,
             paidAt: paymentStatus === "PAID" ? new Date() : null,
-            paidMethod: paymentStatus === "PAID" ? (isCredit ? "CASH" : paymentMethod) : null,
+            paidMethod:
+              paymentStatus === "PAID"
+                ? isCredit
+                  ? "CASH"
+                  : paymentMethod
+                : paymentStatus === "PARTIAL" && actualCashGiven > 0
+                ? "CASH"
+                : null,
             notes: notes?.trim() || null,
             cashierId: session.userId,
             customerId: resolvedCustomerId,
@@ -286,8 +320,10 @@ export async function POST(request: NextRequest) {
           });
 
           if (item.itemType === "PRODUCT") {
-            const prev = item.productRecord.stock;
+            const entry = productStockMap.get(item.productId)!;
+            const prev = entry.remainingStock;
             const next = prev - item.quantity;
+            entry.remainingStock = next;
 
             await tx.product.update({
               where: { id: item.productId },
@@ -307,8 +343,10 @@ export async function POST(request: NextRequest) {
               },
             });
           } else if (item.itemType === "VOUCHER") {
-            const prev = item.voucherRecord.stock;
+            const entry = voucherStockMap.get(item.voucherId)!;
+            const prev = entry.remainingStock;
             const next = prev - item.quantity;
+            entry.remainingStock = next;
 
             await tx.voucher.update({
               where: { id: item.voucherId },
@@ -340,7 +378,20 @@ export async function POST(request: NextRequest) {
       });
     }, { operationName: "Create Sale Transaction" });
 
-    return NextResponse.json({ success: true, sale: result }, { status: 201 });
+    const isOwner = session.role === "OWNER";
+    const sanitizedSale =
+      isOwner || !result
+        ? result
+        : {
+            ...result,
+            items: (result.items || []).map((it: any) => ({
+              ...it,
+              costPrice: 0,
+              profit: 0,
+            })),
+          };
+
+    return NextResponse.json({ success: true, sale: sanitizedSale }, { status: 201 });
   } catch (error: any) {
     console.error("Sale Transaction Error:", error);
     return NextResponse.json(

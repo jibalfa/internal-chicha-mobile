@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getWIBTodayRange, getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
+import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   const session = await getSession();
@@ -31,7 +34,7 @@ export async function GET() {
           { createdAt: todayFilter },
           {
             paymentMethod: "CREDIT",
-            paymentStatus: "PAID",
+            paymentStatus: { in: ["PAID", "PARTIAL"] },
             paidAt: todayFilter,
           },
         ],
@@ -65,62 +68,76 @@ export async function GET() {
       paidAt: string;
     }> = [];
 
+    let createdSalesCountToday = 0;
+
     for (const s of salesToday) {
       const isCreatedToday = s.createdAt >= todayStart && s.createdAt <= todayEnd;
       const isSettledToday = s.paidAt && s.paidAt >= todayStart && s.paidAt <= todayEnd;
+      const allocatedItems = allocateSaleItemsNetRevenue<any>(s);
 
-      // Omzet & Profit dihitung saat transaksi dibuat (Akrual)
+      // Omzet & Profit dihitung secara akurat setelah diskon proporsional per item
       if (isCreatedToday) {
-        for (const item of s.items) {
+        createdSalesCountToday += 1;
+        for (const item of allocatedItems) {
           if (item.itemType === "PRODUCT") {
-            todayPosRevenue += item.subtotal;
-            todayPosProfit += item.profit;
+            todayPosRevenue += item.netSubtotal;
+            todayPosProfit += item.netProfit;
             todayProductSoldQty += item.quantity;
           } else if (item.itemType === "VOUCHER") {
-            todayVoucherRevenue += item.subtotal;
-            todayVoucherProfit += item.profit;
+            todayVoucherRevenue += item.netSubtotal;
+            todayVoucherProfit += item.netProfit;
             todayVoucherSoldQty += item.quantity;
           }
         }
       }
 
-      // Arus Kas Fisik & Non-Tunai
+      // Arus Kas Fisik & Non-Tunai (setelah diskon)
       if (s.paymentMethod === "CASH" && isCreatedToday) {
-        for (const item of s.items) {
+        for (const item of allocatedItems) {
           if (item.itemType === "PRODUCT") {
-            todayCashPos += item.subtotal;
+            todayCashPos += item.netSubtotal;
           } else if (item.itemType === "VOUCHER") {
-            todayCashVoucher += item.subtotal;
+            todayCashVoucher += item.netSubtotal;
           }
         }
-      } else if (s.paymentMethod === "CREDIT" && isSettledToday) {
-        // Pelunasan nota piutang dihitung pada hari nota dilunaskan (paidAt)
+      } else if (s.paymentMethod === "CREDIT") {
         const method = (s.paidMethod || "CASH").toUpperCase();
-        const amountPaid =
-          s.paymentStatus === "PAID"
-            ? s.finalAmount
-            : Math.min(s.cashGiven || 0, s.finalAmount);
+        if (isSettledToday) {
+          // Pelunasan / cicilan nota piutang pada hari paidAt
+          const amountPaid =
+            s.paymentStatus === "PAID"
+              ? s.finalAmount
+              : Math.min(s.cashGiven || 0, s.finalAmount);
 
-        if (method === "CASH") {
-          todayCashSettledDebt += amountPaid;
-        } else if (method === "QRIS" || method === "TRANSFER") {
-          todayNonCashSettledDebt += amountPaid;
+          if (method === "CASH") {
+            todayCashSettledDebt += amountPaid;
+          } else if (method === "QRIS" || method === "TRANSFER") {
+            todayNonCashSettledDebt += amountPaid;
+          }
+
+          settledDebtList.push({
+            id: s.id,
+            invoiceNumber: s.invoiceNumber,
+            customerName: s.customerName || s.customer?.name || "Pelanggan Bon",
+            finalAmount: amountPaid,
+            paidMethod: method,
+            paidAt: s.paidAt ? s.paidAt.toISOString() : "",
+          });
+        } else if (isCreatedToday && s.paymentStatus === "PARTIAL" && (s.cashGiven || 0) > 0) {
+          // Uang muka (DP) tunai untuk nota kredit yang dibuat hari ini (belum dilunasi penuh)
+          const dpAmount = Math.min(s.cashGiven || 0, s.finalAmount);
+          if (method === "QRIS" || method === "TRANSFER") {
+            todayNonCashSettledDebt += dpAmount;
+          } else {
+            todayCashSettledDebt += dpAmount;
+          }
         }
-
-        settledDebtList.push({
-          id: s.id,
-          invoiceNumber: s.invoiceNumber,
-          customerName: s.customer?.name || "Pelanggan Bon",
-          finalAmount: amountPaid,
-          paidMethod: method,
-          paidAt: s.paidAt ? s.paidAt.toISOString() : "",
-        });
       } else if (isCreatedToday && (s.paymentMethod === "QRIS" || s.paymentMethod === "TRANSFER")) {
-        for (const item of s.items) {
+        for (const item of allocatedItems) {
           if (item.itemType === "PRODUCT") {
-            todayNonCashPos += item.subtotal;
+            todayNonCashPos += item.netSubtotal;
           } else if (item.itemType === "VOUCHER") {
-            todayNonCashVoucher += item.subtotal;
+            todayNonCashVoucher += item.netSubtotal;
           }
         }
       }
@@ -189,14 +206,14 @@ export async function GET() {
     // 5. Total Rekonsiliasi Uang Kas Fisik di Laci Kasir (WIB)
     // Kas fisik laci kasir murni dari total penerimaan tunai dikurangi beban pengeluaran kas operasional toko (tanpa memotong komisi teknisi)
     const totalCashIn = todayCashPos + todayCashVoucher + todayCashService + todayCashDigital + todayCashSettledDebt;
-    const netDrawerCash = Math.max(0, totalCashIn - todayCashExpense);
+    const netDrawerCash = totalCashIn - todayCashExpense;
     const totalNonCash = todayNonCashPos + todayNonCashVoucher + todayNonCashDigital + todayNonCashService + todayNonCashSettledDebt;
 
     // 6. Combined Financial Metrics Today
     const todayGrossRevenue = isOwner
       ? todayPosRevenue + todayVoucherRevenue + todayDigitalRevenue + todayServiceRevenue
       : 0;
-    const todayTransactions = salesToday.length + digitalToday.length + todayServiceCount;
+    const todayTransactions = createdSalesCountToday + digitalSuccess.length + todayServiceCount;
     const todayGrossProfit = isOwner
       ? todayPosProfit + todayVoucherProfit + todayDigitalProfit + todayServiceProfit
       : 0;
@@ -211,9 +228,10 @@ export async function GET() {
     const products = await prisma.product.findMany({ where: { isActive: true } });
     const lowStockProducts = products.filter((p) => p.stock <= p.minStock);
 
-    // 8. Recent Transactions for Activity Feed
+    // 8. Recent Transactions for Activity Feed (abaikan nota CANCELLED)
     const [recentSales, recentDigital, recentVoucherMovements, recentServiceRecords] = await Promise.all([
       prisma.sale.findMany({
+        where: { paymentStatus: { not: "CANCELLED" } },
         take: 5,
         orderBy: { createdAt: "desc" },
         include: {
@@ -252,7 +270,7 @@ export async function GET() {
           day: "numeric",
         });
 
-        const [daySales, dayDigital, dayExp] = await Promise.all([
+        const [daySales, dayDigital, dayServices, dayExp] = await Promise.all([
           prisma.sale.findMany({
             where: {
               createdAt: { gte: dayStart, lte: dayEnd },
@@ -263,6 +281,16 @@ export async function GET() {
           prisma.digitalTransaction.findMany({
             where: { createdAt: { gte: dayStart, lte: dayEnd }, status: "SUCCESS" },
           }),
+          (prisma as any).serviceRecord.findMany({
+            where: {
+              status: "COMPLETED",
+              paymentStatus: "PAID",
+              OR: [
+                { completedAt: { gte: dayStart, lte: dayEnd } },
+                { completedAt: null, createdAt: { gte: dayStart, lte: dayEnd } },
+              ],
+            },
+          }),
           prisma.expense.findMany({
             where: { date: { gte: dayStart, lte: dayEnd } },
           }),
@@ -270,11 +298,18 @@ export async function GET() {
 
         const rev =
           daySales.reduce((sum, s) => sum + s.finalAmount, 0) +
-          dayDigital.reduce((sum, d) => sum + d.sellingPrice, 0);
+          dayDigital.reduce((sum, d) => sum + d.sellingPrice, 0) +
+          dayServices.reduce((sum: number, sr: any) => sum + (sr.serviceFee || 0), 0);
 
         const prof =
-          daySales.reduce((sum, s) => sum + s.items.reduce((acc, it) => acc + it.profit, 0), 0) +
-          dayDigital.reduce((sum, d) => sum + d.profit, 0);
+          daySales.reduce(
+            (sum, s) =>
+              sum +
+              allocateSaleItemsNetRevenue(s).reduce((acc, it) => acc + it.netProfit, 0),
+            0
+          ) +
+          dayDigital.reduce((sum, d) => sum + d.profit, 0) +
+          dayServices.reduce((sum: number, sr: any) => sum + (sr.storeProfit || 0), 0);
 
         const exp = dayExp.reduce((sum, e) => sum + e.amount, 0);
 

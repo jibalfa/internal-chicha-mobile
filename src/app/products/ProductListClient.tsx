@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 import {
   Package,
   Plus,
@@ -64,9 +66,47 @@ export default function ProductListClient({
   suppliers: initialSuppliers,
   userRole,
 }: ProductListClientProps) {
+  const router = useRouter();
+  const isOwner = userRole === "OWNER";
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [categories, setCategories] = useState<Category[]>(initialCategories);
   const [suppliers, setSuppliers] = useState<Supplier[]>(initialSuppliers);
+
+  useEffect(() => {
+    setProducts(initialProducts);
+  }, [initialProducts]);
+
+  useEffect(() => {
+    setCategories(initialCategories);
+  }, [initialCategories]);
+
+  useEffect(() => {
+    setSuppliers(initialSuppliers);
+  }, [initialSuppliers]);
+
+  const refreshProducts = useCallback(async () => {
+    try {
+      const [pRes, cRes, sRes] = await Promise.all([
+        fetch(`/api/products?_t=${Date.now()}`, { cache: "no-store" }),
+        fetch(`/api/categories?_t=${Date.now()}`, { cache: "no-store" }),
+        fetch(`/api/suppliers?_t=${Date.now()}`, { cache: "no-store" }),
+      ]);
+      if (pRes.ok) {
+        const pData = await pRes.json();
+        if (Array.isArray(pData.products)) setProducts(pData.products);
+      }
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        if (Array.isArray(cData.categories)) setCategories(cData.categories);
+      }
+      if (sRes.ok) {
+        const sData = await sRes.json();
+        if (Array.isArray(sData.suppliers)) setSuppliers(sData.suppliers);
+      }
+    } catch (err) {
+      console.error("Gagal menyegarkan katalog produk:", err);
+    }
+  }, []);
 
   const [search, setSearch] = useState("");
   const [selectedType, setSelectedType] = useState<string>("ALL");
@@ -103,6 +143,12 @@ export default function ProductListClient({
   const [supplierForm, setSupplierForm] = useState({ name: "", phone: "", contactPerson: "", address: "" });
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useLiveSync(refreshProducts, {
+    intervalMs: 20000,
+    paused: isAddProductOpen || Boolean(editingProduct) || isCategoryModalOpen || isSupplierModalOpen || Boolean(productToDelete),
+    scopes: ["products", "inventory", "sales", "all"],
+  });
 
   // Metrics
   const totalProducts = products.length;
@@ -150,7 +196,7 @@ export default function ProductListClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal menyimpan produk");
 
-      setProducts([data.product, ...products]);
+      setProducts((prev) => [data.product, ...prev]);
       setIsAddProductOpen(false);
       setFormData({
         sku: "",
@@ -165,6 +211,10 @@ export default function ProductListClient({
         supplierId: suppliers[0]?.id || "",
         type: "ACCESSORY",
       });
+      setSuccessToast(`Produk "${data.product.name}" berhasil ditambahkan!`);
+      setTimeout(() => setSuccessToast(null), 4000);
+      router.refresh();
+      notifyDataChanged("products");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -188,7 +238,7 @@ export default function ProductListClient({
           name: editingProduct.name,
           categoryId: editingProduct.categoryId,
           brand: editingProduct.brand,
-          costPrice: Number(editingProduct.costPrice),
+          ...(isOwner ? { costPrice: Number(editingProduct.costPrice) } : {}),
           sellingPrice: Number(editingProduct.sellingPrice),
           minStock: Number(editingProduct.minStock),
           supplierId: editingProduct.supplierId || null,
@@ -199,8 +249,12 @@ export default function ProductListClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal memperbarui produk");
 
-      setProducts(products.map((p) => (p.id === editingProduct.id ? data.product : p)));
+      setProducts((prev) => prev.map((p) => (p.id === editingProduct.id ? data.product : p)));
       setEditingProduct(null);
+      setSuccessToast(`Produk "${data.product.name}" berhasil diperbarui!`);
+      setTimeout(() => setSuccessToast(null), 4000);
+      router.refresh();
+      notifyDataChanged("products");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -219,9 +273,15 @@ export default function ProductListClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      setCategories([...categories, data.category]);
+      setCategories((prev) => [...prev, data.category]);
+      setFormData((prev) => ({
+        ...prev,
+        categoryId: prev.categoryId || data.category.id,
+      }));
       setCategoryForm({ name: "", description: "" });
       setIsCategoryModalOpen(false);
+      router.refresh();
+      notifyDataChanged("products");
     } catch (err: any) {
       alert(err.message);
     }
@@ -238,9 +298,15 @@ export default function ProductListClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      setSuppliers([...suppliers, data.supplier]);
+      setSuppliers((prev) => [...prev, data.supplier]);
+      setFormData((prev) => ({
+        ...prev,
+        supplierId: prev.supplierId || data.supplier.id,
+      }));
       setSupplierForm({ name: "", phone: "", contactPerson: "", address: "" });
       setIsSupplierModalOpen(false);
+      router.refresh();
+      notifyDataChanged("products");
     } catch (err: any) {
       alert(err.message);
     }
@@ -256,13 +322,15 @@ export default function ProductListClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal menghapus produk");
 
-      setProducts(products.filter((p) => p.id !== productToDelete.id));
+      setProducts((prev) => prev.filter((p) => p.id !== productToDelete.id));
       setProductToDelete(null);
       if (editingProduct?.id === productToDelete.id) {
         setEditingProduct(null);
       }
       setSuccessToast(data.message || "Produk berhasil dihapus");
       setTimeout(() => setSuccessToast(null), 4000);
+      router.refresh();
+      notifyDataChanged("products");
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -309,7 +377,14 @@ export default function ProductListClient({
             <span>+ Supplier</span>
           </button>
           <button
-            onClick={() => setIsAddProductOpen(true)}
+            onClick={() => {
+              setErrorMessage(null);
+              setFormData((prev) => ({
+                ...prev,
+                categoryId: prev.categoryId || categories[0]?.id || "",
+              }));
+              setIsAddProductOpen(true);
+            }}
             className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-600/20 transition-all active:scale-[0.98]"
           >
             <Plus className="w-4 h-4" />
@@ -531,7 +606,10 @@ export default function ProductListClient({
                       <td className="px-5 py-3.5 text-right">
                         <div className="flex items-center justify-end gap-1">
                           <button
-                            onClick={() => setEditingProduct(p)}
+                            onClick={() => {
+                              setErrorMessage(null);
+                              setEditingProduct(p);
+                            }}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
                             title="Edit Produk"
                           >
@@ -679,21 +757,23 @@ export default function ProductListClient({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Harga Modal (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={formData.costPrice || ""}
-                    onChange={(e) => setFormData({ ...formData, costPrice: Number(e.target.value) })}
-                    placeholder="0"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
+              <div className={`grid ${isOwner ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
+                {isOwner && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Harga Modal (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={formData.costPrice || ""}
+                      onChange={(e) => setFormData({ ...formData, costPrice: Number(e.target.value) })}
+                      placeholder="0"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -711,13 +791,15 @@ export default function ProductListClient({
                 </div>
               </div>
 
-              {/* Profit Indicator */}
-              <div className="p-2.5 bg-indigo-50 rounded-xl border border-indigo-100 flex items-center justify-between text-xs">
-                <span className="text-indigo-700 font-medium">Estimasi Margin Laba:</span>
-                <span className="font-bold text-indigo-900">
-                  {formatRupiah(Math.max(0, formData.sellingPrice - formData.costPrice))}
-                </span>
-              </div>
+              {/* Profit Indicator (Owner Only) */}
+              {isOwner && (
+                <div className="p-2.5 bg-indigo-50 rounded-xl border border-indigo-100 flex items-center justify-between text-xs">
+                  <span className="text-indigo-700 font-medium">Estimasi Margin Laba:</span>
+                  <span className="font-bold text-indigo-900">
+                    {formatRupiah(Math.max(0, formData.sellingPrice - formData.costPrice))}
+                  </span>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -797,12 +879,21 @@ export default function ProductListClient({
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-bold text-slate-900 text-base">Edit Data Produk</h3>
               <button
-                onClick={() => setEditingProduct(null)}
+                onClick={() => {
+                  setErrorMessage(null);
+                  setEditingProduct(null);
+                }}
                 className="text-slate-400 hover:text-slate-600"
               >
                 ✕
               </button>
             </div>
+
+            {errorMessage && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-600 text-xs rounded-xl">
+                {errorMessage}
+              </div>
+            )}
 
             <form onSubmit={handleUpdateProduct} className="space-y-3">
               <div>
@@ -857,22 +948,24 @@ export default function ProductListClient({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Harga Modal (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={editingProduct.costPrice}
-                    onChange={(e) =>
-                      setEditingProduct({ ...editingProduct, costPrice: Number(e.target.value) })
-                    }
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800"
-                  />
-                </div>
+              <div className={`grid ${isOwner ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
+                {isOwner && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Harga Modal (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={editingProduct.costPrice}
+                      onChange={(e) =>
+                        setEditingProduct({ ...editingProduct, costPrice: Number(e.target.value) })
+                      }
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">

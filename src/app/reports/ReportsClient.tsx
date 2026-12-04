@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   BarChart3,
   Calendar,
@@ -32,9 +33,12 @@ import {
   Calculator,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
+import { getWIBDateString } from "@/lib/wibTime";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 import DailyClosingTab from "./DailyClosingTab";
 
 export default function ReportsClient() {
+  const router = useRouter();
   const [periodPreset, setPeriodPreset] = useState<
     "TODAY" | "7DAYS" | "THIS_MONTH" | "LAST_MONTH" | "CUSTOM"
   >("THIS_MONTH");
@@ -71,17 +75,19 @@ export default function ReportsClient() {
   });
   const [expenseLoading, setExpenseLoading] = useState(false);
 
-  const fetchReceivables = async (
+  const fetchReceivables = useCallback(async (
     status = receivablesStatusFilter,
     search = receivablesSearch,
-    custId = selectedCustomerFilter
+    custId = selectedCustomerFilter,
+    silent = false
   ) => {
-    setReceivablesLoading(true);
+    if (!silent) setReceivablesLoading(true);
     try {
       const res = await fetch(
         `/api/reports/receivables?status=${status}&search=${encodeURIComponent(
           search
-        )}&customerId=${encodeURIComponent(custId)}`
+        )}&customerId=${encodeURIComponent(custId)}&_t=${Date.now()}`,
+        { cache: "no-store" }
       );
       const data = await res.json();
       if (res.ok) {
@@ -90,15 +96,15 @@ export default function ReportsClient() {
     } catch (e) {
       console.error("Receivables fetch error:", e);
     } finally {
-      setReceivablesLoading(false);
+      if (!silent) setReceivablesLoading(false);
     }
-  };
+  }, [receivablesStatusFilter, receivablesSearch, selectedCustomerFilter]);
 
   useEffect(() => {
     if (activeTab === "RECEIVABLES") {
       fetchReceivables(receivablesStatusFilter, receivablesSearch, selectedCustomerFilter);
     }
-  }, [activeTab, receivablesStatusFilter, receivablesSearch, selectedCustomerFilter]);
+  }, [activeTab, receivablesStatusFilter, receivablesSearch, selectedCustomerFilter, fetchReceivables]);
 
   const handleSettleSale = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,10 +112,16 @@ export default function ReportsClient() {
 
     setSettleLoading(true);
     try {
+      const remaining =
+        selectedSettleSale.remainingDebt !== undefined
+          ? selectedSettleSale.remainingDebt
+          : Math.max(0, (selectedSettleSale.finalAmount || 0) - (selectedSettleSale.cashGiven || 0));
+
       const res = await fetch(`/api/sales/${selectedSettleSale.id}/settle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          amount: remaining,
           paidMethod: settlePaidMethod,
           notes: settleNotes,
         }),
@@ -121,8 +133,12 @@ export default function ReportsClient() {
       setIsSettleModalOpen(false);
       setSelectedSettleSale(null);
       setSettleNotes("");
-      fetchReceivables(receivablesStatusFilter, receivablesSearch, selectedCustomerFilter);
-      fetchReports(periodPreset);
+      await Promise.all([
+        fetchReceivables(receivablesStatusFilter, receivablesSearch, selectedCustomerFilter, true),
+        fetchReports(periodPreset, true),
+      ]);
+      router.refresh();
+      notifyDataChanged("sales");
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -130,14 +146,14 @@ export default function ReportsClient() {
     }
   };
 
-  const fetchReports = async (preset: string) => {
-    setLoading(true);
+  const fetchReports = useCallback(async (preset: string, silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      let query = `?preset=${preset}`;
+      let query = `?preset=${preset}&_t=${Date.now()}`;
       if (preset === "CUSTOM" && customStartDate && customEndDate) {
         query += `&startDate=${encodeURIComponent(customStartDate)}&endDate=${encodeURIComponent(customEndDate)}`;
       }
-      const res = await fetch(`/api/reports/summary${query}`);
+      const res = await fetch(`/api/reports/summary${query}`, { cache: "no-store" });
       const data = await res.json();
       if (res.ok) {
         setReportData(data);
@@ -145,15 +161,39 @@ export default function ReportsClient() {
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, [customStartDate, customEndDate]);
 
   useEffect(() => {
     if (periodPreset !== "CUSTOM") {
       fetchReports(periodPreset);
     }
-  }, [periodPreset]);
+  }, [periodPreset, fetchReports]);
+
+  const handleLiveSyncRefresh = useCallback(() => {
+    if (periodPreset !== "CUSTOM" || (customStartDate && customEndDate)) {
+      fetchReports(periodPreset, true);
+    }
+    if (activeTab === "RECEIVABLES") {
+      fetchReceivables(receivablesStatusFilter, receivablesSearch, selectedCustomerFilter, true);
+    }
+  }, [
+    periodPreset,
+    customStartDate,
+    customEndDate,
+    activeTab,
+    receivablesStatusFilter,
+    receivablesSearch,
+    selectedCustomerFilter,
+    fetchReports,
+    fetchReceivables,
+  ]);
+
+  useLiveSync(handleLiveSyncRefresh, {
+    intervalMs: 20000,
+    paused: isSettleModalOpen || isExpenseModalOpen || activeTab === "DAILY_CLOSING",
+  });
 
   const handleApplyCustomDate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -180,7 +220,9 @@ export default function ReportsClient() {
 
       setIsExpenseModalOpen(false);
       setExpenseForm({ category: "OPERATIONAL", description: "", amount: 0, notes: "" });
-      fetchReports(periodPreset);
+      await fetchReports(periodPreset, true);
+      router.refresh();
+      notifyDataChanged("expenses");
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -193,13 +235,17 @@ export default function ReportsClient() {
   };
 
   const handleExportExcel = async () => {
+    if (periodPreset === "CUSTOM" && (!customStartDate || !customEndDate)) {
+      alert("Pilih tanggal Mulai dan Sampai terlebih dahulu sebelum mengekspor periode kustom.");
+      return;
+    }
     setExportLoading(true);
     try {
       let query = `?preset=${periodPreset}`;
       if (periodPreset === "CUSTOM" && customStartDate && customEndDate) {
         query += `&startDate=${encodeURIComponent(customStartDate)}&endDate=${encodeURIComponent(customEndDate)}`;
       }
-      const res = await fetch(`/api/reports/export${query}`);
+      const res = await fetch(`/api/reports/export${query}`, { cache: "no-store" });
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || "Gagal mengunduh file Excel laporan");
@@ -211,7 +257,7 @@ export default function ReportsClient() {
       a.href = url;
 
       const disposition = res.headers.get("Content-Disposition");
-      let filename = `Laporan_ChiCha_Mobile_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      let filename = `Laporan_ChiCha_Mobile_${getWIBDateString()}.xlsx`;
       if (disposition && disposition.indexOf("filename=") !== -1) {
         const matches = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/.exec(disposition);
         if (matches != null && matches[1]) {
@@ -234,11 +280,13 @@ export default function ReportsClient() {
   const formatPeriodLabel = () => {
     if (!reportData?.period) return "";
     const s = new Date(reportData.period.startDate).toLocaleDateString("id-ID", {
+      timeZone: "Asia/Jakarta",
       day: "numeric",
       month: "short",
       year: "numeric",
     });
     const e = new Date(reportData.period.endDate).toLocaleDateString("id-ID", {
+      timeZone: "Asia/Jakarta",
       day: "numeric",
       month: "short",
       year: "numeric",
@@ -327,7 +375,7 @@ export default function ReportsClient() {
 
           <button
             onClick={handleExportExcel}
-            disabled={exportLoading}
+            disabled={exportLoading || (periodPreset === "CUSTOM" && (!customStartDate || !customEndDate))}
             className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/20 transition-all active:scale-95 disabled:opacity-60"
             title="Download Laporan Lengkap Multi-Sheet (Excel .xlsx)"
           >
@@ -606,9 +654,9 @@ export default function ReportsClient() {
             >
               <FileText className="w-4 h-4" />
               <span>Laporan Piutang & Pelanggan</span>
-              {receivablesData?.summary?.unpaidInvoicesCount > 0 && (
+              {(receivablesData?.summary?.unpaidInvoicesCount ?? reportData?.summary?.unpaidReceivablesCount ?? 0) > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold animate-pulse">
-                  {receivablesData.summary.unpaidInvoicesCount}
+                  {receivablesData?.summary?.unpaidInvoicesCount ?? reportData?.summary?.unpaidReceivablesCount}
                 </span>
               )}
             </button>
@@ -1445,7 +1493,8 @@ export default function ReportsClient() {
                             <td className="px-4 py-3 font-mono">
                               <span className="font-bold text-indigo-700 block">{s.serviceNumber}</span>
                               <span className="text-[10px] text-slate-400">
-                                {new Date(s.createdAt).toLocaleDateString("id-ID", {
+                                {new Date(s.completedAt || s.createdAt).toLocaleDateString("id-ID", {
+                                  timeZone: "Asia/Jakarta",
                                   day: "numeric",
                                   month: "short",
                                   hour: "2-digit",
@@ -1455,7 +1504,7 @@ export default function ReportsClient() {
                             </td>
                             <td className="px-4 py-3">
                               <span className="font-bold text-slate-900 block">{s.deviceType}</span>
-                              <span className="text-[11px] text-slate-500 line-clamp-1">{s.damageNotes}</span>
+                              <span className="text-[11px] text-slate-500 line-clamp-1">{s.issue || "-"}</span>
                             </td>
                             <td className="px-4 py-3">
                               <span className="font-bold text-slate-800 block">
@@ -1842,7 +1891,9 @@ export default function ReportsClient() {
                         receivablesData.invoices.map((inv: any) => {
                           const isPaid = inv.paymentStatus === "PAID";
                           const isOverdue =
-                            !isPaid && inv.dueDate && new Date(inv.dueDate) < new Date();
+                            !isPaid &&
+                            inv.dueDate &&
+                            getWIBDateString(new Date(inv.dueDate)) < getWIBDateString();
 
                           return (
                             <tr key={inv.id} className="hover:bg-slate-50 transition-colors">
@@ -1851,6 +1902,7 @@ export default function ReportsClient() {
                               </td>
                               <td className="py-3.5 px-3 font-mono text-[11px] text-slate-500">
                                 {new Date(inv.createdAt).toLocaleDateString("id-ID", {
+                                  timeZone: "Asia/Jakarta",
                                   day: "numeric",
                                   month: "short",
                                   year: "numeric",
@@ -1883,6 +1935,7 @@ export default function ReportsClient() {
                                     }`}
                                   >
                                     {new Date(inv.dueDate).toLocaleDateString("id-ID", {
+                                      timeZone: "Asia/Jakarta",
                                       day: "numeric",
                                       month: "short",
                                     })}

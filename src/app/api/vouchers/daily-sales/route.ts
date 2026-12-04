@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { createWIBDateTime, getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
+import { createWIBDateTime, getWIBDayRange, getWIBDateString, getWIBTimeString } from "@/lib/wibTime";
 import { z } from "zod";
+
+export const dynamic = "force-dynamic";
 
 const batchSalesSchema = z.object({
   items: z.array(
@@ -37,7 +39,7 @@ export async function GET(request: NextRequest) {
       ? getWIBDayRange(dateParam)
       : getWIBDayRange(getWIBDateString());
 
-    // Fetch sale items of type VOUCHER created on this date (presisi WIB)
+    // Fetch sale items of type VOUCHER created on this date (presisi WIB, abaikan yang dibatalkan)
     const saleItems = await prisma.saleItem.findMany({
       where: {
         OR: [
@@ -45,6 +47,7 @@ export async function GET(request: NextRequest) {
           { voucherId: { not: null } },
         ],
         sale: {
+          paymentStatus: { not: "CANCELLED" },
           createdAt: {
             gte: startOfDay,
             lte: endOfDay,
@@ -73,7 +76,17 @@ export async function GET(request: NextRequest) {
       orderBy: { id: "desc" },
     });
 
-    return NextResponse.json({ saleItems });
+    const isOwner = session.role === "OWNER";
+    const sanitizedItems = isOwner
+      ? saleItems
+      : saleItems.map((it) => ({
+          ...it,
+          costPrice: 0,
+          profit: 0,
+          voucher: it.voucher ? { ...it.voucher, costPrice: 0 } : null,
+        }));
+
+    return NextResponse.json({ saleItems: sanitizedItems });
   } catch (error) {
     console.error("GET Daily Voucher Sales Error:", error);
     return NextResponse.json(
@@ -144,12 +157,12 @@ export async function POST(request: NextRequest) {
           newStock: remainingStock,
         });
 
-        // Prepare movement log
-        const dateLabelStr = dateParam || recordDate.toISOString().slice(0, 10);
+        // Prepare movement log (gunakan signed delta negatif karena stok berkurang)
+        const dateLabelStr = dateParam || getWIBDateString(recordDate);
         movementsToCreate.push({
           voucherId: voucher.id,
           type: "SOLD",
-          quantity: soldQty,
+          quantity: -soldQty,
           previousStock,
           newStock: remainingStock,
           notes: notes?.trim() || `Pencatatan penjualan voucher harian (${dateLabelStr})`,
@@ -173,19 +186,18 @@ export async function POST(request: NextRequest) {
         throw new Error("Tidak ada kuantitas terjual yang dicatat.");
       }
 
-      // Generate Invoice Number with date prefix
+      // Generate Invoice Number dengan prefix WIB yang aman dari kolisi setelah penghapusan
       const dateStr = getWIBDateString(recordDate).replace(/-/g, "");
-      const { startOfDay: startOfRecordDay, endOfDay: endOfRecordDay } = getWIBDayRange(getWIBDateString(recordDate));
-
-      const countOnDate = await tx.sale.count({
-        where: {
-          createdAt: {
-            gte: startOfRecordDay,
-            lte: endOfRecordDay,
-          },
-        },
+      const prefix = `VCH-${dateStr}-`;
+      const lastVoucherSale = await tx.sale.findFirst({
+        where: { invoiceNumber: { startsWith: prefix } },
+        orderBy: { invoiceNumber: "desc" },
+        select: { invoiceNumber: true },
       });
-      const invoiceNumber = `VCH-${dateStr}-${String(countOnDate + 1).padStart(4, "0")}`;
+      const lastSeq = lastVoucherSale?.invoiceNumber
+        ? parseInt(lastVoucherSale.invoiceNumber.split("-").pop() || "0", 10) || 0
+        : 0;
+      const invoiceNumber = `${prefix}${String(lastSeq + 1).padStart(4, "0")}`;
 
       // Create Sale Record with specified createdAt
       const sale = await tx.sale.create({
@@ -195,6 +207,11 @@ export async function POST(request: NextRequest) {
           discount: 0,
           finalAmount: totalAmount,
           paymentMethod: "CASH",
+          cashGiven: totalAmount,
+          changeGiven: 0,
+          paymentStatus: "PAID",
+          paidMethod: "CASH",
+          paidAt: recordDate,
           cashierId: session.userId,
           notes: notes || "Pencatatan Rekap Penjualan Voucher",
           createdAt: recordDate,
@@ -226,7 +243,20 @@ export async function POST(request: NextRequest) {
       return sale;
     });
 
-    return NextResponse.json({ success: true, sale: result }, { status: 201 });
+    const isOwner = session.role === "OWNER";
+    const sanitizedSale = isOwner
+      ? result
+      : {
+          ...result,
+          items: result.items.map((it: any) => ({
+            ...it,
+            costPrice: 0,
+            profit: 0,
+            voucher: it.voucher ? { ...it.voucher, costPrice: 0 } : null,
+          })),
+        };
+
+    return NextResponse.json({ success: true, sale: sanitizedSale }, { status: 201 });
   } catch (error: any) {
     console.error("Batch Voucher Sales Error:", error);
     return NextResponse.json(
@@ -262,6 +292,10 @@ export async function PUT(request: NextRequest) {
         throw new Error("Pencatatan penjualan tidak ditemukan.");
       }
 
+      if (existingItem.sale?.paymentStatus === "CANCELLED") {
+        throw new Error("Transaksi yang sudah dibatalkan tidak dapat dikoreksi.");
+      }
+
       const unitPriceToUse =
         newUnitPrice !== undefined && newUnitPrice !== null && !isNaN(newUnitPrice)
           ? newUnitPrice
@@ -269,8 +303,17 @@ export async function PUT(request: NextRequest) {
 
       const diff = newQuantity - existingItem.quantity;
       const priceDiff = unitPriceToUse !== existingItem.unitPrice;
-      const targetDate = date ? createWIBDateTime(date) : existingItem.sale?.createdAt;
-      const dateDiff = date ? targetDate?.getTime() !== existingItem.sale?.createdAt.getTime() : false;
+      const originalDateWib = existingItem.sale?.createdAt
+        ? getWIBDateString(existingItem.sale.createdAt)
+        : null;
+      const dateActuallyChanged = Boolean(date && originalDateWib && date !== originalDateWib);
+      const originalTimeWib = existingItem.sale?.createdAt
+        ? getWIBTimeString(existingItem.sale.createdAt)
+        : undefined;
+      const targetDate = dateActuallyChanged && date
+        ? createWIBDateTime(date, originalTimeWib)
+        : existingItem.sale?.createdAt;
+      const dateDiff = dateActuallyChanged;
 
       if (diff === 0 && !priceDiff && !dateDiff) return existingItem; // No change
 
@@ -306,12 +349,12 @@ export async function PUT(request: NextRequest) {
             : []),
         ].join(", ");
 
-        // Record movement adjustment: gunakan tanggal transaksi asli agar tidak merusak rekonsiliasi hari ini
+        // Record movement adjustment: gunakan signed delta (newStock - previousStock) agar indikator + / - akurat
         await tx.voucherMovement.create({
           data: {
             voucherId: voucher.id,
             type: "ADJUSTMENT",
-            quantity: Math.abs(diff),
+            quantity: newStock - previousStock,
             previousStock,
             newStock,
             notes: `Koreksi rekap penjualan: ${changeNotes} (Faktur: #${existingItem.sale?.invoiceNumber || ""})`,
@@ -347,20 +390,29 @@ export async function PUT(request: NextRequest) {
         },
       });
 
-      // Recalculate parent Sale totalAmount & finalAmount (serta createdAt jika tanggal dikoreksi)
+      // Recalculate parent Sale totalAmount & finalAmount (pertahankan diskon & perbarui kembalian/status)
       const allItems = await tx.saleItem.findMany({
         where: { saleId: existingItem.saleId },
       });
       const newTotalAmount = allItems.reduce(
-        (sum, i) => (i.id === item.id ? newSubtotal : sum + i.subtotal),
+        (sum, i) => sum + (i.id === item.id ? newSubtotal : i.subtotal),
         0
       );
+      const existingDiscount = existingItem.sale?.discount || 0;
+      const newFinalAmount = Math.max(0, newTotalAmount - existingDiscount);
 
       const saleUpdateData: any = {
         totalAmount: newTotalAmount,
-        finalAmount: newTotalAmount,
+        finalAmount: newFinalAmount,
       };
-      if (date && targetDate) {
+      if (existingItem.sale?.paymentMethod === "CASH") {
+        saleUpdateData.cashGiven = Math.max(newFinalAmount, existingItem.sale.cashGiven || newFinalAmount);
+        saleUpdateData.changeGiven = Math.max(0, saleUpdateData.cashGiven - newFinalAmount);
+      } else if (existingItem.sale?.paymentMethod === "QRIS" || existingItem.sale?.paymentMethod === "TRANSFER") {
+        saleUpdateData.cashGiven = newFinalAmount;
+        saleUpdateData.changeGiven = 0;
+      }
+      if (dateActuallyChanged && targetDate) {
         saleUpdateData.createdAt = targetDate;
       }
 
@@ -405,6 +457,10 @@ export async function DELETE(request: NextRequest) {
 
       if (!existingItem) {
         throw new Error("Pencatatan penjualan voucher tidak ditemukan.");
+      }
+
+      if (existingItem.sale?.paymentStatus === "CANCELLED") {
+        throw new Error("Transaksi ini sudah berstatus dibatalkan dan stoknya sudah dikembalikan.");
       }
 
       // Return stock back to voucher
@@ -454,14 +510,24 @@ export async function DELETE(request: NextRequest) {
           where: { id: saleId },
         });
       } else {
-        // Recalculate parent sale totals
+        // Recalculate parent sale totals (pertahankan diskon transaksi)
         const newTotal = remainingItems.reduce((sum, item) => sum + item.subtotal, 0);
+        const existingDiscount = existingItem.sale?.discount || 0;
+        const newFinal = Math.max(0, newTotal - existingDiscount);
+        const updatePayload: any = {
+          totalAmount: newTotal,
+          finalAmount: newFinal,
+        };
+        if (existingItem.sale?.paymentMethod === "CASH") {
+          updatePayload.cashGiven = Math.max(newFinal, existingItem.sale.cashGiven || newFinal);
+          updatePayload.changeGiven = Math.max(0, updatePayload.cashGiven - newFinal);
+        } else if (existingItem.sale?.paymentMethod === "QRIS" || existingItem.sale?.paymentMethod === "TRANSFER") {
+          updatePayload.cashGiven = newFinal;
+          updatePayload.changeGiven = 0;
+        }
         await tx.sale.update({
           where: { id: saleId },
-          data: {
-            totalAmount: newTotal,
-            finalAmount: newTotal,
-          },
+          data: updatePayload,
         });
       }
     });

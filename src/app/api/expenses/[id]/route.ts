@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
+import { createWIBDateTime, getWIBDateString } from "@/lib/wibTime";
+
+export const dynamic = "force-dynamic";
 
 const updateExpenseSchema = z.object({
   date: z.string().optional(),
@@ -19,6 +22,17 @@ const updateExpenseSchema = z.object({
   notes: z.string().optional().nullable(),
 });
 
+function canModifyExpense(
+  session: { userId: string; role: string },
+  expense: { createdById: string | null; date: Date }
+) {
+  if (session.role === "OWNER") return true;
+  if (session.role !== "CASHIER") return false;
+  const isOwnerRecord = expense.createdById === session.userId;
+  const isTodayWIB = getWIBDateString(expense.date) === getWIBDateString();
+  return isOwnerRecord && isTodayWIB;
+}
+
 export async function PUT(
   request: NextRequest,
   { params }: { params: { id: string } }
@@ -29,6 +43,18 @@ export async function PUT(
   }
 
   try {
+    const existing = await prisma.expense.findUnique({ where: { id: params.id } });
+    if (!existing) {
+      return NextResponse.json({ error: "Pengeluaran tidak ditemukan" }, { status: 404 });
+    }
+
+    if (!canModifyExpense(session, existing)) {
+      return NextResponse.json(
+        { error: "Kasir hanya dapat mengubah pengeluaran yang dicatat sendiri pada hari ini. Hubungi Owner untuk perubahan tanggal lampau." },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const parsed = updateExpenseSchema.safeParse(body);
     if (!parsed.success) {
@@ -37,7 +63,13 @@ export async function PUT(
 
     const updateData: any = { ...parsed.data };
     if (updateData.date) {
-      updateData.date = new Date(updateData.date);
+      updateData.date = createWIBDateTime(updateData.date);
+    }
+    if (typeof updateData.description === "string") {
+      updateData.description = updateData.description.trim();
+    }
+    if (typeof updateData.notes === "string") {
+      updateData.notes = updateData.notes.trim() || null;
     }
 
     const updated = await prisma.expense.update({
@@ -65,6 +97,18 @@ export async function DELETE(
   }
 
   try {
+    const existing = await prisma.expense.findUnique({ where: { id: params.id } });
+    if (!existing) {
+      return NextResponse.json({ error: "Pengeluaran tidak ditemukan" }, { status: 404 });
+    }
+
+    if (!canModifyExpense(session, existing)) {
+      return NextResponse.json(
+        { error: "Kasir hanya dapat menghapus pengeluaran yang dicatat sendiri pada hari ini. Hubungi Owner untuk menghapus riwayat lampau." },
+        { status: 403 }
+      );
+    }
+
     await prisma.expense.delete({ where: { id: params.id } });
     return NextResponse.json({ success: true, message: "Pengeluaran berhasil dihapus" });
   } catch (error) {

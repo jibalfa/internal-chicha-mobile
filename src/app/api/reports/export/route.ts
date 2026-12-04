@@ -4,6 +4,9 @@ import { prisma } from "@/lib/prisma";
 import ExcelJS from "exceljs";
 import { sortVouchers } from "@/lib/voucher-sort";
 import { getWIBPeriodRange } from "@/lib/wibTime";
+import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+
+export const dynamic = "force-dynamic";
 
 // Professional Palette for Corporate / Executive Excel Reports
 const C = {
@@ -335,10 +338,11 @@ export async function GET(request: NextRequest) {
       orderBy: { date: "desc" },
     });
 
-    // 4. Fetch Receivables (Credit sales)
+    // 4. Fetch Receivables (Credit sales, excluding cancelled)
     const receivables = await prisma.sale.findMany({
       where: {
         paymentMethod: "CREDIT",
+        paymentStatus: { not: "CANCELLED" },
       },
       include: {
         cashier: { select: { id: true, name: true } },
@@ -399,12 +403,14 @@ export async function GET(request: NextRequest) {
       const customerName = sale.customerName || sale.customer?.name || "-";
       const isPOS = !sale.invoiceNumber.startsWith("VCH-");
 
+      const allocatedItems = allocateSaleItemsNetRevenue(sale);
+
       if (isCreatedInPeriod) {
-        for (const item of sale.items) {
+        for (const item of allocatedItems) {
           if (item.itemType === "PRODUCT") {
-            posRevenue += item.subtotal;
+            posRevenue += item.netSubtotal;
             posCost += item.costPrice * item.quantity;
-            posProfit += item.profit;
+            posProfit += item.netProfit;
             posProductItemsCount += item.quantity;
 
             retailItemsRows.push([
@@ -418,16 +424,16 @@ export async function GET(request: NextRequest) {
               item.quantity,
               isOwner ? item.costPrice : 0,
               item.unitPrice,
-              item.subtotal,
-              isOwner ? item.profit : 0,
+              item.netSubtotal,
+              isOwner ? item.netProfit : 0,
               sale.paymentMethod === "CREDIT" ? "KREDIT" : sale.paymentMethod,
               sale.paymentStatus === "PAID" ? "Lunas" : "Belum Lunas",
               sale.notes || "-",
             ]);
           } else if (item.itemType === "VOUCHER") {
-            voucherRevenue += item.subtotal;
+            voucherRevenue += item.netSubtotal;
             voucherCost += item.costPrice * item.quantity;
-            voucherProfit += item.profit;
+            voucherProfit += item.netProfit;
             voucherSoldPcs += item.quantity;
 
             voucherItemsRows.push([
@@ -442,8 +448,8 @@ export async function GET(request: NextRequest) {
               item.quantity,
               isOwner ? item.costPrice : 0,
               item.unitPrice,
-              item.subtotal,
-              isOwner ? item.profit : 0,
+              item.netSubtotal,
+              isOwner ? item.netProfit : 0,
               sale.paymentMethod === "CREDIT" ? "KREDIT" : sale.paymentMethod,
               sale.paymentStatus === "PAID" ? "Lunas" : "Belum Lunas",
             ]);
@@ -453,26 +459,35 @@ export async function GET(request: NextRequest) {
 
       // Hitung Arus Kas Fisik & Non-Tunai
       if (sale.paymentMethod === "CASH" && isCreatedInPeriod) {
-        for (const item of sale.items) {
-          if (item.itemType === "PRODUCT") cashPos += item.subtotal;
-          else if (item.itemType === "VOUCHER") cashVoucher += item.subtotal;
+        for (const item of allocatedItems) {
+          if (item.itemType === "PRODUCT") cashPos += item.netSubtotal;
+          else if (item.itemType === "VOUCHER") cashVoucher += item.netSubtotal;
         }
-      } else if (sale.paymentMethod === "CREDIT" && isSettledInPeriod) {
-        const method = (sale.paidMethod || "CASH").toUpperCase();
-        const amountPaid =
-          sale.paymentStatus === "PAID"
-            ? sale.finalAmount
-            : Math.min(sale.cashGiven || 0, sale.finalAmount);
-
-        if (method === "CASH") {
-          cashSettledDebt += amountPaid;
-        } else {
-          nonCashSettledDebt += amountPaid;
+      } else if (sale.paymentMethod === "CREDIT") {
+        if (sale.paymentStatus === "PAID" && isSettledInPeriod) {
+          const method = (sale.paidMethod || "CASH").toUpperCase();
+          if (method === "CASH") {
+            cashSettledDebt += sale.finalAmount;
+          } else {
+            nonCashSettledDebt += sale.finalAmount;
+          }
+        } else if (
+          sale.paymentStatus === "PARTIAL" &&
+          isCreatedInPeriod &&
+          (sale.cashGiven || 0) > 0
+        ) {
+          const dpAmount = Math.min(sale.cashGiven || 0, sale.finalAmount);
+          const method = (sale.paidMethod || "CASH").toUpperCase();
+          if (method === "CASH") {
+            cashSettledDebt += dpAmount;
+          } else {
+            nonCashSettledDebt += dpAmount;
+          }
         }
       } else if (isCreatedInPeriod && (sale.paymentMethod === "QRIS" || sale.paymentMethod === "TRANSFER")) {
-        for (const item of sale.items) {
-          if (item.itemType === "PRODUCT") nonCashPos += item.subtotal;
-          else if (item.itemType === "VOUCHER") nonCashVoucher += item.subtotal;
+        for (const item of allocatedItems) {
+          if (item.itemType === "PRODUCT") nonCashPos += item.netSubtotal;
+          else if (item.itemType === "VOUCHER") nonCashVoucher += item.netSubtotal;
         }
       }
     }
@@ -482,10 +497,16 @@ export async function GET(request: NextRequest) {
     const digitalCost = digitalSuccess.reduce((sum, t) => sum + t.costPrice, 0);
     const digitalProfit = digitalSuccess.reduce((sum, t) => sum + t.profit, 0);
     const cashDigital = digitalSuccess
-      .filter((t: any) => (t.paymentMethod || "CASH") === "CASH")
+      .filter((t: any) => {
+        const m = String(t.paymentMethod || "CASH").toUpperCase();
+        return m !== "QRIS" && m !== "TRANSFER";
+      })
       .reduce((sum, t) => sum + t.sellingPrice, 0);
     const nonCashDigital = digitalSuccess
-      .filter((t: any) => t.paymentMethod === "QRIS")
+      .filter((t: any) => {
+        const m = String(t.paymentMethod || "CASH").toUpperCase();
+        return m === "QRIS" || m === "TRANSFER";
+      })
       .reduce((sum, t) => sum + t.sellingPrice, 0);
 
     // 6. Fetch Service Records (Jasa Servis & Teknisi HP)
@@ -534,13 +555,14 @@ export async function GET(request: NextRequest) {
       }
 
       const sDateStr =
-        new Date(s.createdAt).toLocaleDateString("id-ID", {
+        new Intl.DateTimeFormat("id-ID", {
+          timeZone: "Asia/Jakarta",
           day: "2-digit",
           month: "2-digit",
           year: "numeric",
-        }) +
-        " " +
-        new Date(s.createdAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(new Date(s.completedAt || s.createdAt)) + " WIB";
 
       serviceItemsRows.push([
         serviceIdx++,
@@ -551,7 +573,7 @@ export async function GET(request: NextRequest) {
         s.technician?.name || "Teknisi",
         s.serviceFee,
         isOwner ? s.sparepartCost : 0,
-        (s.technicianPercentage || 50) / 100,
+        (s.technicianPercentage ?? 50) / 100,
         isOwner ? s.technicianFee : 0,
         isOwner ? s.storeProfit : 0,
         s.paymentMethod,
@@ -585,7 +607,7 @@ export async function GET(request: NextRequest) {
         name: t.name,
         phone: t.phone || "-",
         isActive: t.isActive,
-        defaultPercentage: t.defaultPercentage || 50,
+        defaultPercentage: t.defaultPercentage ?? 50,
         completedCount: 0,
         grossRevenue: 0,
         sparepartCost: 0,
@@ -602,7 +624,7 @@ export async function GET(request: NextRequest) {
           name: s.technician?.name || "Teknisi",
           phone: s.technician?.phone || "-",
           isActive: true,
-          defaultPercentage: s.technicianPercentage || 50,
+          defaultPercentage: s.technicianPercentage ?? 50,
           completedCount: 0,
           grossRevenue: 0,
           sparepartCost: 0,
@@ -1416,14 +1438,16 @@ export async function GET(request: NextRequest) {
 
     const digitalRows = digitalTrx.map((t, i) => {
       const dateStr =
-        new Date(t.createdAt).toLocaleDateString("id-ID", {
+        new Intl.DateTimeFormat("id-ID", {
+          timeZone: "Asia/Jakarta",
           day: "2-digit",
           month: "2-digit",
           year: "numeric",
-        }) +
-        " " +
-        new Date(t.createdAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+          hour: "2-digit",
+          minute: "2-digit",
+        }).format(new Date(t.createdAt)) + " WIB";
 
+      const pm = String((t as any).paymentMethod || "CASH").toUpperCase();
       return [
         i + 1,
         dateStr,
@@ -1433,7 +1457,7 @@ export async function GET(request: NextRequest) {
         t.digitalProduct?.provider || "-",
         t.digitalProduct?.name || "-",
         t.destinationNumber,
-        ((t as any).paymentMethod || "CASH").toUpperCase() === "QRIS" ? "QRIS" : "TUNAI",
+        pm === "QRIS" ? "QRIS" : pm === "TRANSFER" ? "TRANSFER" : "TUNAI",
         isOwner ? t.costPrice : 0,
         t.sellingPrice,
         isOwner && t.status === "SUCCESS" ? t.profit : 0,
@@ -1496,7 +1520,7 @@ export async function GET(request: NextRequest) {
     addSheetHeader(
       wsExpense,
       "CHICHA MOBILE - DAFTAR PENGELUARAN & BEBAN OPERASIONAL",
-      `Periode: ${periodStr} | Total Pengeluaran: ${printTimeStr}`,
+      `Periode: ${periodStr} | Total Pengeluaran: Rp ${totalExpenses.toLocaleString("id-ID")} | Dicetak: ${printTimeStr}`,
       7,
       C.expensePrimary
     );
@@ -1534,6 +1558,7 @@ export async function GET(request: NextRequest) {
 
     const expenseRows = expenses.map((e, i) => {
       const dateStr = new Date(e.date).toLocaleDateString("id-ID", {
+        timeZone: "Asia/Jakarta",
         day: "2-digit",
         month: "2-digit",
         year: "numeric",
@@ -1620,16 +1645,32 @@ export async function GET(request: NextRequest) {
 
     const receivableRows = receivables.map((r, i) => {
       const dateStr = new Date(r.createdAt).toLocaleDateString("id-ID", {
+        timeZone: "Asia/Jakarta",
         day: "2-digit",
         month: "2-digit",
         year: "numeric",
       });
       const dueDateStr = r.dueDate
-        ? new Date(r.dueDate).toLocaleDateString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric" })
+        ? new Date(r.dueDate).toLocaleDateString("id-ID", {
+            timeZone: "Asia/Jakarta",
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric",
+          })
         : "-";
       const paidAtStr = r.paidAt
-        ? new Date(r.paidAt).toLocaleDateString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric" })
+        ? new Date(r.paidAt).toLocaleDateString("id-ID", {
+            timeZone: "Asia/Jakarta",
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric",
+          })
         : "-";
+
+      const remaining =
+        r.paymentStatus === "PAID"
+          ? 0
+          : Math.max(0, r.finalAmount - (r.cashGiven || 0));
 
       return [
         i + 1,
@@ -1639,7 +1680,7 @@ export async function GET(request: NextRequest) {
         r.customerPhone || r.customer?.phone || "-",
         r.cashier?.name || "Kasir",
         dueDateStr,
-        r.finalAmount,
+        r.paymentStatus === "PAID" ? r.finalAmount : remaining,
         r.paymentStatus === "PAID" ? "LUNAS" : "BELUM LUNAS",
         paidAtStr,
         r.paidMethod || "-",
@@ -1653,7 +1694,7 @@ export async function GET(request: NextRequest) {
 
     const unpaidTotal = receivables
       .filter((r) => r.paymentStatus !== "PAID")
-      .reduce((sum, r) => sum + r.finalAmount, 0);
+      .reduce((sum, r) => sum + Math.max(0, r.finalAmount - (r.cashGiven || 0)), 0);
 
     const receivableTotalRowNum = 5 + receivableRows.length;
     renderTotalRow(
@@ -1852,7 +1893,7 @@ export async function GET(request: NextRequest) {
         const rowNum = 6 + idx;
         const row = wsTech.getRow(rowNum);
         const netLabor = t.grossRevenue - t.sparepartCost;
-        const avgPct = netLabor > 0 ? t.commission / netLabor : (t.defaultPercentage || 50) / 100;
+        const avgPct = netLabor > 0 ? t.commission / netLabor : (t.defaultPercentage ?? 50) / 100;
         const porsi = totalTechGrossRevenue > 0 ? t.grossRevenue / totalTechGrossRevenue : 0;
 
         const rowVals = [
@@ -2019,7 +2060,7 @@ export async function GET(request: NextRequest) {
         wsService.mergeCells(r, 12, r, 14);
 
         const netLabor = t.grossRevenue - t.sparepartCost;
-        const avgPct = netLabor > 0 ? t.commission / netLabor : (t.defaultPercentage || 50) / 100;
+        const avgPct = netLabor > 0 ? t.commission / netLabor : (t.defaultPercentage ?? 50) / 100;
         const porsi = totalTechGrossRevenue > 0 ? t.grossRevenue / totalTechGrossRevenue : 0;
 
         wsService.getCell(r, 1).value = idx + 1;

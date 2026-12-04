@@ -5,6 +5,8 @@ import AppShell from "@/components/layout/AppShell";
 import ProductListClient from "./ProductListClient";
 import { prisma } from "@/lib/prisma";
 
+export const dynamic = "force-dynamic";
+
 export default async function ProductsPage() {
   const session = await getSession();
 

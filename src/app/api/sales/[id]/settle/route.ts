@@ -10,6 +10,8 @@ const settleSchema = z.object({
   notes: z.string().optional().nullable(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } }
@@ -29,41 +31,55 @@ export async function POST(
     const { paidMethod, amount, notes } = parsed.data;
 
     const updatedSale = await withDbRetry(async () => {
-      const sale = await prisma.sale.findUnique({
-        where: { id: params.id },
-      });
+      return await prisma.$transaction(async (tx) => {
+        const sale = await tx.sale.findUnique({
+          where: { id: params.id },
+        });
 
-      if (!sale) {
-        throw new Error("Data transaksi nota/penjualan tidak ditemukan");
-      }
+        if (!sale) {
+          throw new Error("Data transaksi nota/penjualan tidak ditemukan");
+        }
 
-      const currentSale = sale as any;
-      if (currentSale.paymentStatus === "PAID") {
-        throw new Error("Transaksi nota ini sudah lunas sebelumnya");
-      }
+        const currentSale = sale as any;
+        if (currentSale.paymentStatus === "CANCELLED") {
+          throw new Error("Transaksi yang sudah dibatalkan tidak dapat dilunasi");
+        }
+        if (currentSale.paymentStatus === "PAID") {
+          throw new Error("Transaksi nota ini sudah lunas sebelumnya");
+        }
 
-      const paymentAmount = amount !== undefined ? amount : currentSale.finalAmount;
-      const newCashGiven = (currentSale.cashGiven || 0) + paymentAmount;
-      const isFullyPaid = newCashGiven >= currentSale.finalAmount;
+        const remainingBalance = Math.max(0, currentSale.finalAmount - (currentSale.cashGiven || 0));
+        const paymentAmount = amount !== undefined ? amount : remainingBalance;
 
-      return await (prisma.sale.update as any)({
-        where: { id: params.id },
-        data: {
-          cashGiven: newCashGiven,
-          paymentStatus: isFullyPaid ? "PAID" : "PARTIAL",
-          paidAt: new Date(),
-          paidMethod: paidMethod,
-          notes: notes?.trim()
-            ? currentSale.notes
-              ? `${currentSale.notes} | Pelunasan: ${notes.trim()}`
-              : `Pelunasan: ${notes.trim()}`
-            : currentSale.notes,
-        },
-        include: {
-          customer: true,
-          cashier: { select: { id: true, name: true } },
-          items: true,
-        },
+        if (paymentAmount <= 0) {
+          throw new Error("Nominal pelunasan harus lebih dari Rp 0");
+        }
+
+        const newCashGiven = Math.min(
+          currentSale.finalAmount,
+          (currentSale.cashGiven || 0) + paymentAmount
+        );
+        const isFullyPaid = newCashGiven >= currentSale.finalAmount;
+
+        return await (tx.sale.update as any)({
+          where: { id: params.id },
+          data: {
+            cashGiven: newCashGiven,
+            paymentStatus: isFullyPaid ? "PAID" : "PARTIAL",
+            paidAt: new Date(),
+            paidMethod: paidMethod,
+            notes: notes?.trim()
+              ? currentSale.notes
+                ? `${currentSale.notes} | Pelunasan: ${notes.trim()}`
+                : `Pelunasan: ${notes.trim()}`
+              : currentSale.notes,
+          },
+          include: {
+            customer: true,
+            cashier: { select: { id: true, name: true } },
+            items: true,
+          },
+        });
       });
     }, { operationName: "Settle Credit Sale" });
 

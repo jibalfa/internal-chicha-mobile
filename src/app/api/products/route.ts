@@ -17,6 +17,8 @@ const createProductSchema = z.object({
   type: z.enum(["ACCESSORY", "GENERAL"]).default("ACCESSORY"),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
@@ -37,10 +39,10 @@ export async function GET(request: NextRequest) {
 
     if (search) {
       where.OR = [
-        { name: { contains: search } },
-        { sku: { contains: search } },
-        { barcode: { contains: search } },
-        { brand: { contains: search } },
+        { name: { contains: search, mode: "insensitive" } },
+        { sku: { contains: search, mode: "insensitive" } },
+        { barcode: { contains: search, mode: "insensitive" } },
+        { brand: { contains: search, mode: "insensitive" } },
       ];
     }
 
@@ -174,7 +176,11 @@ export async function POST(request: NextRequest) {
       return newProd;
     });
 
-    return NextResponse.json({ success: true, product }, { status: 201 });
+    const isOwner = session.role === "OWNER";
+    return NextResponse.json(
+      { success: true, product: isOwner ? product : { ...product, costPrice: 0 } },
+      { status: 201 }
+    );
   } catch (error) {
     console.error("POST Product Error:", error);
     return NextResponse.json({ error: "Gagal menyimpan produk" }, { status: 500 });

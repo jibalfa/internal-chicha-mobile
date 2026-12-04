@@ -4,6 +4,9 @@ import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
 import { getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
 import { classifySaleItem } from "@/lib/itemClassification";
+import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const session = await getSession();
@@ -26,16 +29,24 @@ export async function GET(request: NextRequest) {
         orderBy: { name: "asc" },
       });
 
-      // 1. Fetch Sales (POS Retail & Vouchers)
+      // 1. Fetch Sales (POS Retail & Vouchers) — HANYA transaksi yang SUDAH TERBAYAR (PAID)
+      // Transaksi Nota / Kredit yang belum lunas (UNPAID / PARTIAL) dan CANCELLED TIDAK dimasukkan ke Rekap Harian
       const sales = await prisma.sale.findMany({
         where: {
-          paymentStatus: { not: "CANCELLED" },
+          paymentStatus: "PAID",
           OR: [
-            { createdAt: { gte: startOfDay, lte: endOfDay } },
+            {
+              paymentMethod: { not: "CREDIT" },
+              createdAt: { gte: startOfDay, lte: endOfDay },
+            },
             {
               paymentMethod: "CREDIT",
-              paymentStatus: "PAID",
               paidAt: { gte: startOfDay, lte: endOfDay },
+            },
+            {
+              paymentMethod: "CREDIT",
+              paidAt: null,
+              createdAt: { gte: startOfDay, lte: endOfDay },
             },
           ],
         },
@@ -58,56 +69,35 @@ export async function GET(request: NextRequest) {
       let nonCashSales = 0;
 
       for (const sale of sales) {
-        const isCreatedToday = sale.createdAt >= startOfDay && sale.createdAt <= endOfDay;
-        const isSettledToday = sale.paidAt && sale.paidAt >= startOfDay && sale.paidAt <= endOfDay;
+        // Distribusikan diskon transaksi secara proporsional agar total item === sale.finalAmount secara presisi
+        const allocatedItems = allocateSaleItemsNetRevenue(sale);
+        for (const item of allocatedItems) {
+          const group = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
 
-        if (isCreatedToday) {
-          for (const item of sale.items) {
-            const group = classifySaleItem({
-              itemType: item.itemType,
-              itemName: item.itemName,
-              productType: item.product?.type,
-              categoryName: item.product?.category?.name,
-            });
-
-            if (group === "VOUCHER_AQUA_TISU") {
-              voucherAquaTisuRevenue += item.subtotal;
-            } else {
-              // AKSESORIS (termasuk Temp, HP, Batt, Charger, Case, dll.)
-              aksesorisRevenue += item.subtotal;
-            }
-          }
-
-          if (sale.paymentMethod === "CASH") {
-            cashSales += sale.finalAmount;
-          } else if (sale.paymentMethod === "QRIS" || sale.paymentMethod === "TRANSFER") {
-            nonCashSales += sale.finalAmount;
-          } else if (sale.paymentMethod === "CREDIT" && isSettledToday) {
-            // Nota kredit dibuat hari ini dan dilunasi hari ini juga
-            const method = (sale.paidMethod || "CASH").toUpperCase();
-            const amountPaid =
-              sale.paymentStatus === "PAID"
-                ? sale.finalAmount
-                : Math.min(sale.cashGiven || 0, sale.finalAmount);
-            if (method === "CASH") {
-              cashSales += amountPaid;
-            } else {
-              nonCashSales += amountPaid;
-            }
-          }
-        } else if (isSettledToday && sale.paymentMethod === "CREDIT") {
-          // Pelunasan bon masa lalu dihitung pada hari dilunasi
-          const method = (sale.paidMethod || "CASH").toUpperCase();
-          const amountPaid =
-            sale.paymentStatus === "PAID"
-              ? sale.finalAmount
-              : Math.min(sale.cashGiven || 0, sale.finalAmount);
-
-          if (method === "CASH") {
-            cashSales += amountPaid;
+          if (group === "VOUCHER_AQUA_TISU") {
+            voucherAquaTisuRevenue += item.netSubtotal;
           } else {
-            nonCashSales += amountPaid;
+            // AKSESORIS (termasuk Temp, HP, Batt, Charger, Case, dll.)
+            aksesorisRevenue += item.netSubtotal;
           }
+        }
+
+        if (sale.paymentMethod === "CREDIT") {
+          const method = (sale.paidMethod || "CASH").toUpperCase();
+          if (method === "QRIS" || method === "TRANSFER") {
+            nonCashSales += sale.finalAmount;
+          } else {
+            cashSales += sale.finalAmount;
+          }
+        } else if (sale.paymentMethod === "QRIS" || sale.paymentMethod === "TRANSFER") {
+          nonCashSales += sale.finalAmount;
+        } else {
+          cashSales += sale.finalAmount;
         }
       }
 

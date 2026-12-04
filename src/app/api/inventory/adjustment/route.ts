@@ -9,11 +9,14 @@ const adjustmentSchema = z.object({
   reason: z.string().min(3, "Alasan penyesuaian stok wajib diisi"),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function POST(request: NextRequest) {
   const session = await getSession();
   if (!session || (session.role !== "OWNER" && session.role !== "CASHIER")) {
     return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
   }
+  const isOwner = session.role === "OWNER";
 
   try {
     const body = await request.json();
@@ -56,9 +59,16 @@ export async function POST(request: NextRequest) {
           notes: `[Stock Opname] Selisih: ${difference > 0 ? "+" : ""}${difference}. Alasan: ${reason.trim()}`,
           createdById: session.userId,
         },
+        include: {
+          product: { select: { id: true, sku: true, name: true, brand: true, type: true } },
+          createdBy: { select: { id: true, name: true, role: true } },
+        },
       });
 
-      return { product: updatedProduct, movement };
+      return {
+        product: isOwner ? updatedProduct : { ...updatedProduct, costPrice: 0 },
+        movement,
+      };
     });
 
     return NextResponse.json({ success: true, ...result }, { status: 200 });

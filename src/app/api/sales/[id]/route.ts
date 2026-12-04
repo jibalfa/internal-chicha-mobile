@@ -24,10 +24,18 @@ const editSaleSchema = z.object({
   customerPhone: z.string().optional().nullable(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const isOwner = session.role === "OWNER";
+
   try {
     const sale = await prisma.sale.findUnique({
       where: { id: params.id },
@@ -47,7 +55,20 @@ export async function GET(
       return NextResponse.json({ error: "Transaksi tidak ditemukan" }, { status: 404 });
     }
 
-    return NextResponse.json({ sale });
+    const sanitizedSale = isOwner
+      ? sale
+      : {
+          ...sale,
+          items: sale.items.map((it) => ({
+            ...it,
+            costPrice: 0,
+            profit: 0,
+            product: it.product ? { ...it.product, costPrice: 0 } : null,
+            voucher: it.voucher ? { ...it.voucher, costPrice: 0 } : null,
+          })),
+        };
+
+    return NextResponse.json({ sale: sanitizedSale });
   } catch (error) {
     return NextResponse.json({ error: "Gagal mengambil data transaksi" }, { status: 500 });
   }
@@ -99,6 +120,39 @@ export async function PUT(
           throw new Error("Transaksi yang sudah dibatalkan tidak dapat diedit");
         }
 
+        const resolvedCustomerName =
+          customerName !== undefined ? customerName?.trim() || null : currentSale.customerName;
+
+        if (paymentMethod === "CREDIT" && !resolvedCustomerName) {
+          throw new Error("Nama pelanggan wajib diisi untuk metode Kredit / Nota");
+        }
+
+        // Catat stok awal sebelum edit & simpan HPP historis per produk/voucher agar margin lama tidak berubah
+        const beforeProductStock = new Map<string, number>();
+        const beforeVoucherStock = new Map<string, number>();
+        const oldProductCost = new Map<string, number>();
+        const oldVoucherCost = new Map<string, number>();
+
+        for (const oldItem of currentSale.items) {
+          if (oldItem.itemType === "PRODUCT" && oldItem.productId) {
+            if (!oldProductCost.has(oldItem.productId)) {
+              oldProductCost.set(oldItem.productId, oldItem.costPrice);
+            }
+            if (!beforeProductStock.has(oldItem.productId)) {
+              const p = await tx.product.findUnique({ where: { id: oldItem.productId } });
+              if (p) beforeProductStock.set(oldItem.productId, p.stock);
+            }
+          } else if (oldItem.itemType === "VOUCHER" && oldItem.voucherId) {
+            if (!oldVoucherCost.has(oldItem.voucherId)) {
+              oldVoucherCost.set(oldItem.voucherId, oldItem.costPrice);
+            }
+            if (!beforeVoucherStock.has(oldItem.voucherId)) {
+              const v = await tx.voucher.findUnique({ where: { id: oldItem.voucherId } });
+              if (v) beforeVoucherStock.set(oldItem.voucherId, v.stock);
+            }
+          }
+        }
+
         // 2. Rollback stok lama (kembalikan kuantitas item lama ke inventaris)
         for (const oldItem of currentSale.items) {
           if (oldItem.itemType === "PRODUCT" && oldItem.productId) {
@@ -114,9 +168,11 @@ export async function PUT(
           }
         }
 
-        // 3. Verifikasi item baru & potong stok baru
+        // 3. Verifikasi item baru & potong stok baru (aman terhadap duplikat ID baris)
         let subtotalTotal = 0;
         const verifiedItems: any[] = [];
+        const touchedProductIds = new Set<string>(Array.from(beforeProductStock.keys()));
+        const touchedVoucherIds = new Set<string>(Array.from(beforeVoucherStock.keys()));
 
         for (const newItem of items) {
           const itemSubtotal = newItem.unitPrice * newItem.quantity;
@@ -130,6 +186,11 @@ export async function PUT(
             if (!product) {
               throw new Error(`Produk "${newItem.itemName}" tidak ditemukan`);
             }
+            if (!beforeProductStock.has(newItem.productId)) {
+              beforeProductStock.set(newItem.productId, product.stock);
+            }
+            touchedProductIds.add(newItem.productId);
+
             if (product.stock < newItem.quantity) {
               throw new Error(
                 `Stok produk "${product.name}" tidak mencukupi! Tersedia: ${product.stock}, diminta: ${newItem.quantity}`
@@ -142,7 +203,9 @@ export async function PUT(
               data: { stock: { decrement: newItem.quantity } },
             });
 
-            const costPrice = product.costPrice;
+            const costPrice = oldProductCost.has(newItem.productId)
+              ? oldProductCost.get(newItem.productId)!
+              : product.costPrice;
             const profit = (newItem.unitPrice - costPrice) * newItem.quantity;
 
             verifiedItems.push({
@@ -164,6 +227,11 @@ export async function PUT(
             if (!voucher) {
               throw new Error(`Voucher "${newItem.itemName}" tidak ditemukan`);
             }
+            if (!beforeVoucherStock.has(newItem.voucherId)) {
+              beforeVoucherStock.set(newItem.voucherId, voucher.stock);
+            }
+            touchedVoucherIds.add(newItem.voucherId);
+
             if (voucher.stock < newItem.quantity) {
               throw new Error(
                 `Stok voucher "${voucher.operator} ${voucher.nominal}" tidak mencukupi! Tersedia: ${voucher.stock}, diminta: ${newItem.quantity}`
@@ -176,7 +244,9 @@ export async function PUT(
               data: { stock: { decrement: newItem.quantity } },
             });
 
-            const costPrice = voucher.costPrice;
+            const costPrice = oldVoucherCost.has(newItem.voucherId)
+              ? oldVoucherCost.get(newItem.voucherId)!
+              : voucher.costPrice;
             const profit = (newItem.unitPrice - costPrice) * newItem.quantity;
 
             verifiedItems.push({
@@ -193,6 +263,44 @@ export async function PUT(
           }
         }
 
+        // 3b. Catat audit trail mutasi inventaris & voucher untuk setiap selisih stok bersih
+        for (const prodId of Array.from(touchedProductIds)) {
+          const prevStock = beforeProductStock.get(prodId);
+          const afterProd = await tx.product.findUnique({ where: { id: prodId } });
+          if (prevStock !== undefined && afterProd && afterProd.stock !== prevStock) {
+            await tx.inventoryMovement.create({
+              data: {
+                productId: prodId,
+                type: "ADJUSTMENT",
+                quantity: afterProd.stock - prevStock,
+                previousStock: prevStock,
+                newStock: afterProd.stock,
+                referenceId: currentSale.invoiceNumber,
+                notes: `Revisi Edit Nota #${currentSale.invoiceNumber}`,
+                createdById: session.userId,
+              },
+            });
+          }
+        }
+
+        for (const vcId of Array.from(touchedVoucherIds)) {
+          const prevStock = beforeVoucherStock.get(vcId);
+          const afterVc = await tx.voucher.findUnique({ where: { id: vcId } });
+          if (prevStock !== undefined && afterVc && afterVc.stock !== prevStock) {
+            await tx.voucherMovement.create({
+              data: {
+                voucherId: vcId,
+                type: "ADJUSTMENT",
+                quantity: afterVc.stock - prevStock,
+                previousStock: prevStock,
+                newStock: afterVc.stock,
+                referenceId: currentSale.invoiceNumber,
+                notes: `Revisi Edit Nota #${currentSale.invoiceNumber}`,
+              },
+            });
+          }
+        }
+
         // 4. Hapus item lama dan buat item baru
         await tx.saleItem.deleteMany({
           where: { saleId: params.id },
@@ -205,25 +313,50 @@ export async function PUT(
           })),
         });
 
-        // 5. Hitung ulang total pembayaran & status
+        // 5. Hitung ulang total pembayaran, status, paidAt & paidMethod secara konsisten
         const finalAmount = Math.max(0, subtotalTotal - (discount || 0));
         let changeGiven = 0;
         let actualCashGiven = cashGiven !== undefined ? cashGiven : currentSale.cashGiven || finalAmount;
         let paymentStatus = "PAID";
+        let resolvedPaidMethod: string | null = null;
+        let resolvedPaidAt: Date | null = currentSale.paidAt;
 
         if (paymentMethod === "CASH") {
           actualCashGiven = cashGiven !== undefined ? cashGiven : Math.max(finalAmount, currentSale.cashGiven || 0);
-          changeGiven = Math.max(0, actualCashGiven - finalAmount);
+          if (actualCashGiven < finalAmount) {
+            throw new Error(
+              `Uang tunai diterima (Rp ${actualCashGiven.toLocaleString("id-ID")}) kurang dari total tagihan (Rp ${finalAmount.toLocaleString("id-ID")})`
+            );
+          }
+          changeGiven = actualCashGiven - finalAmount;
           paymentStatus = "PAID";
+          resolvedPaidMethod = "CASH";
+          resolvedPaidAt = currentSale.paidAt || new Date();
         } else if (paymentMethod === "CREDIT") {
-          actualCashGiven = Math.min(actualCashGiven, finalAmount);
+          actualCashGiven = Math.min(Math.max(0, cashGiven !== undefined ? cashGiven : currentSale.cashGiven || 0), finalAmount);
           changeGiven = 0;
           paymentStatus = actualCashGiven >= finalAmount ? "PAID" : actualCashGiven > 0 ? "PARTIAL" : "UNPAID";
+          const existingSettledMethod =
+            currentSale.paidMethod && ["CASH", "TRANSFER", "QRIS"].includes(currentSale.paidMethod.toUpperCase())
+              ? currentSale.paidMethod.toUpperCase()
+              : "CASH";
+          if (paymentStatus === "PAID") {
+            resolvedPaidMethod = existingSettledMethod;
+            resolvedPaidAt = currentSale.paidAt || new Date();
+          } else if (paymentStatus === "PARTIAL") {
+            resolvedPaidMethod = existingSettledMethod;
+            resolvedPaidAt = currentSale.paidAt || null;
+          } else {
+            resolvedPaidMethod = null;
+            resolvedPaidAt = null;
+          }
         } else {
           // TRANSFER / QRIS
           actualCashGiven = finalAmount;
           changeGiven = 0;
           paymentStatus = "PAID";
+          resolvedPaidMethod = paymentMethod;
+          resolvedPaidAt = currentSale.paidAt || new Date();
         }
 
         // 6. Update data transaksi
@@ -237,9 +370,10 @@ export async function PUT(
             cashGiven: actualCashGiven,
             changeGiven,
             paymentStatus,
-            paidMethod: paymentStatus === "PAID" ? paymentMethod : null,
+            paidMethod: resolvedPaidMethod,
+            paidAt: resolvedPaidAt,
             notes: notes !== undefined ? notes?.trim() || null : currentSale.notes,
-            customerName: customerName !== undefined ? customerName?.trim() || null : currentSale.customerName,
+            customerName: resolvedCustomerName,
             customerPhone: customerPhone !== undefined ? customerPhone?.trim() || null : currentSale.customerPhone,
           },
           include: {
@@ -253,10 +387,18 @@ export async function PUT(
       });
     }, { operationName: "Edit Sale Transaction" });
 
+    const isOwner = session.role === "OWNER";
+    const sanitizedResult = isOwner
+      ? result
+      : {
+          ...result,
+          items: result.items.map((it: any) => ({ ...it, costPrice: 0, profit: 0 })),
+        };
+
     return NextResponse.json({
       success: true,
       message: "Transaksi berhasil diperbarui",
-      sale: result,
+      sale: sanitizedResult,
     });
   } catch (error: any) {
     console.error("PUT Sale Error:", error);

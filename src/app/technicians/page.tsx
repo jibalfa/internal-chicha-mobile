@@ -5,6 +5,8 @@ import AppShell from "@/components/layout/AppShell";
 import TechniciansClient from "@/app/technicians/TechniciansClient";
 import { prisma } from "@/lib/prisma";
 
+export const dynamic = "force-dynamic";
+
 export default async function TechniciansPage() {
   const session = await getSession();
 

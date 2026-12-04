@@ -13,6 +13,8 @@ const createVoucherSchema = z.object({
   minStock: z.number().int().min(0).default(10),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
@@ -65,6 +67,7 @@ export async function POST(request: NextRequest) {
 
     const { operator, nominal, costPrice, sellingPrice, stock, minStock } = parsed.data;
 
+    const isOwner = session.role === "OWNER";
     // Check unique operator + nominal
     const existing = await prisma.voucher.findUnique({
       where: {
@@ -75,20 +78,46 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    if (existing) {
+    if (existing && existing.isActive) {
       return NextResponse.json(
         { error: `Voucher ${operator} nominal ${nominal} sudah terdaftar` },
         { status: 409 }
       );
     }
 
-    // Atomic transaction: create voucher + initial movement
+    // Atomic transaction: create or reactivate soft-deleted voucher + initial movement
     const voucher = await prisma.$transaction(async (tx) => {
+      if (existing && !existing.isActive) {
+        const reactivated = await tx.voucher.update({
+          where: { id: existing.id },
+          data: {
+            ...(isOwner ? { costPrice } : {}),
+            sellingPrice,
+            stock,
+            minStock,
+            isActive: true,
+          },
+        });
+        if (stock !== existing.stock) {
+          await tx.voucherMovement.create({
+            data: {
+              voucherId: existing.id,
+              type: "ADJUSTMENT",
+              quantity: stock - existing.stock,
+              previousStock: existing.stock,
+              newStock: stock,
+              notes: "Aktivasi ulang voucher & penyesuaian saldo awal",
+            },
+          });
+        }
+        return reactivated;
+      }
+
       const v = await tx.voucher.create({
         data: {
           operator: operator.trim(),
           nominal: nominal.trim(),
-          costPrice,
+          costPrice: isOwner ? costPrice : 0,
           sellingPrice,
           stock,
           minStock,
@@ -112,7 +141,10 @@ export async function POST(request: NextRequest) {
       return v;
     });
 
-    return NextResponse.json({ success: true, voucher }, { status: 201 });
+    return NextResponse.json(
+      { success: true, voucher: isOwner ? voucher : { ...voucher, costPrice: 0 } },
+      { status: 201 }
+    );
   } catch (error) {
     console.error("POST Voucher Error:", error);
     return NextResponse.json({ error: "Gagal menambahkan voucher" }, { status: 500 });

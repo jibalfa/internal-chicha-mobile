@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
 import { z } from "zod";
 
+export const dynamic = "force-dynamic";
+
 const customerSchema = z.object({
   name: z.string().min(1, "Nama pelanggan wajib diisi"),
   phone: z.string().optional().nullable(),
@@ -20,7 +22,7 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const search = searchParams.get("search")?.trim() || "";
-    const limit = parseInt(searchParams.get("limit") || "50", 10);
+    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get("limit") || "50", 10) || 50));
 
     const customers = await withDbRetry(async () => {
       const where: any = {};
@@ -104,15 +106,17 @@ export async function POST(request: NextRequest) {
           where: { phone: phone.trim() },
         });
         if (existing) {
-          // Update details if found
-          return await (prisma as any).customer.update({
-            where: { id: existing.id },
-            data: {
-              name: name.trim(),
-              address: address?.trim() || existing.address,
-              notes: notes?.trim() || existing.notes,
-            },
-          });
+          // Only enrich missing fields if phone matches; do not silently overwrite another customer's name
+          if (existing.name.trim().toLowerCase() === name.trim().toLowerCase()) {
+            return await (prisma as any).customer.update({
+              where: { id: existing.id },
+              data: {
+                address: address?.trim() || existing.address,
+                notes: notes?.trim() || existing.notes,
+              },
+            });
+          }
+          // Same phone but different name -> create a distinct customer record instead of overwriting
         }
       }
 

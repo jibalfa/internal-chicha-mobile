@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { useRouter } from "next/navigation";
 import {
   ShoppingCart,
   Search,
@@ -44,6 +45,7 @@ import {
 import BarcodeScannerModal from "@/components/BarcodeScannerModal";
 import { useBarcodeScanner } from "@/lib/useBarcodeScanner";
 import { playSuccessBeep, playErrorBeep } from "@/lib/sound";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
 interface Product {
   id: string;
@@ -117,27 +119,26 @@ export default function PosClient({
   userRole = "CASHIER",
   initialStoreSetting,
 }: PosClientProps) {
+  const router = useRouter();
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [vouchers, setVouchers] = useState<Voucher[]>(() => sortVouchers(initialVouchers));
   const [customers, setCustomers] = useState<Customer[]>(initialCustomers);
 
+  useEffect(() => {
+    setProducts(initialProducts);
+  }, [initialProducts]);
+
+  useEffect(() => {
+    setVouchers(sortVouchers(initialVouchers));
+  }, [initialVouchers]);
+
+  useEffect(() => {
+    setCustomers(initialCustomers);
+  }, [initialCustomers]);
+
   // Store Setting State
   const [storeSetting, setStoreSetting] = useState<StoreSettingState>(() => {
     if (initialStoreSetting) return initialStoreSetting;
-    if (typeof window !== "undefined") {
-      return {
-        name: localStorage.getItem("chicha_store_name") || "CHICHA MOBILE",
-        tagline: localStorage.getItem("chicha_store_tagline") || "Pusat Aksesoris & Pulsa",
-        address: localStorage.getItem("chicha_store_address") || "Jl. Toko ChiCha Mobile",
-        phone: localStorage.getItem("chicha_store_phone") || "0812-3456-7890",
-        receiptFooter:
-          localStorage.getItem("chicha_store_footer") ||
-          "Barang yang dibeli tidak dapat ditukar/dikembalikan.\nTerima kasih atas kunjungan Anda!",
-        printCopies: parseInt(localStorage.getItem("chicha_print_copies") || "1", 10) || 1,
-        paperWidth: (localStorage.getItem("chicha_paper_width") as "58mm" | "80mm") || "58mm",
-        autoPrint: false,
-      };
-    }
     return {
       name: "CHICHA MOBILE",
       tagline: "Pusat Aksesoris & Pulsa",
@@ -155,20 +156,8 @@ export default function PosClient({
   const [activeCatalog, setActiveCatalog] = useState<"ALL" | "PRODUCTS" | "VOUCHERS">("ALL");
   const [search, setSearch] = useState("");
 
-  // Customer State
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("chicha_pos_customer");
-      if (saved) {
-        try {
-          return JSON.parse(saved);
-        } catch (e) {
-          return null;
-        }
-      }
-    }
-    return null;
-  });
+  // Customer State (hydrated after mount to prevent SSR mismatch)
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
   const [customerSearch, setCustomerSearch] = useState("");
   const [newCustomerForm, setNewCustomerForm] = useState({
@@ -179,20 +168,9 @@ export default function PosClient({
   const [isCreatingCustomer, setIsCreatingCustomer] = useState(false);
   const [customerModalTab, setCustomerModalTab] = useState<"PICK" | "CREATE">("PICK");
 
-  // Cart State with Local Storage persistence
-  const [cart, setCart] = useState<CartItem[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("chicha_pos_cart");
-      if (saved) {
-        try {
-          return JSON.parse(saved);
-        } catch (e) {
-          return [];
-        }
-      }
-    }
-    return [];
-  });
+  // Cart State with Local Storage persistence (hydrated after mount)
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const storageHydratedRef = useRef(false);
 
   // Payment Method State: Tunai, QRIS, Transfer, Kredit/Nota
   const [paymentMethod, setPaymentMethod] = useState<"CASH" | "TRANSFER" | "QRIS" | "CREDIT">("CASH");
@@ -230,22 +208,110 @@ export default function PosClient({
     detail?: string;
   } | null>(null);
 
-  // Sync cart & customer to local storage
+  // Hydrate cart, customer, and fallback storeSetting on client mount
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem("chicha_pos_cart", JSON.stringify(cart));
-    }
+    if (typeof window === "undefined") return;
+    try {
+      const savedCart = localStorage.getItem("chicha_pos_cart");
+      if (savedCart) {
+        const parsed: CartItem[] = JSON.parse(savedCart);
+        if (Array.isArray(parsed)) {
+          const reconciled = parsed
+            .map((item) => {
+              if (item.itemType === "PRODUCT" && item.productId) {
+                const live = initialProducts.find((p) => p.id === item.productId);
+                if (!live || live.stock <= 0) return null;
+                return {
+                  ...item,
+                  maxStock: live.stock,
+                  quantity: Math.min(item.quantity, live.stock),
+                };
+              }
+              if (item.itemType === "VOUCHER" && item.voucherId) {
+                const live = initialVouchers.find((v) => v.id === item.voucherId);
+                if (!live || live.stock <= 0) return null;
+                return {
+                  ...item,
+                  maxStock: live.stock,
+                  quantity: Math.min(item.quantity, live.stock),
+                };
+              }
+              return item;
+            })
+            .filter(Boolean) as CartItem[];
+          setCart(reconciled);
+        }
+      }
+    } catch {}
+    try {
+      const savedCust = localStorage.getItem("chicha_pos_customer");
+      if (savedCust) setSelectedCustomer(JSON.parse(savedCust));
+    } catch {}
+    storageHydratedRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sync cart & customer to local storage (only after initial hydration)
+  useEffect(() => {
+    if (!storageHydratedRef.current || typeof window === "undefined") return;
+    localStorage.setItem("chicha_pos_cart", JSON.stringify(cart));
   }, [cart]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      if (selectedCustomer) {
-        localStorage.setItem("chicha_pos_customer", JSON.stringify(selectedCustomer));
-      } else {
-        localStorage.removeItem("chicha_pos_customer");
-      }
+    if (!storageHydratedRef.current || typeof window === "undefined") return;
+    if (selectedCustomer) {
+      localStorage.setItem("chicha_pos_customer", JSON.stringify(selectedCustomer));
+    } else {
+      localStorage.removeItem("chicha_pos_customer");
     }
   }, [selectedCustomer]);
+
+  // Live sync catalog stock & customers across tabs / updates
+  const refreshCatalog = useCallback(async () => {
+    try {
+      const ts = Date.now();
+      const [pRes, vRes, cRes] = await Promise.all([
+        fetch(`/api/products?_t=${ts}`, { cache: "no-store" }),
+        fetch(`/api/vouchers?_t=${ts}`, { cache: "no-store" }),
+        fetch(`/api/customers?_t=${ts}`, { cache: "no-store" }),
+      ]);
+      const [pData, vData, cData] = await Promise.all([
+        pRes.ok ? pRes.json() : null,
+        vRes.ok ? vRes.json() : null,
+        cRes.ok ? cRes.json() : null,
+      ]);
+      const freshProducts: Product[] | null = pData?.products || null;
+      const freshVouchers: Voucher[] | null = vData?.vouchers ? sortVouchers(vData.vouchers) : null;
+      if (freshProducts) setProducts(freshProducts);
+      if (freshVouchers) setVouchers(freshVouchers);
+      if (cData?.customers) setCustomers(cData.customers);
+
+      if (freshProducts || freshVouchers) {
+        setCart((prev) =>
+          prev
+            .map((item) => {
+              if (item.itemType === "PRODUCT" && item.productId && freshProducts) {
+                const live = freshProducts.find((p) => p.id === item.productId);
+                if (!live || live.stock <= 0) return null;
+                return { ...item, maxStock: live.stock, quantity: Math.min(item.quantity, live.stock) };
+              }
+              if (item.itemType === "VOUCHER" && item.voucherId && freshVouchers) {
+                const live = freshVouchers.find((v) => v.id === item.voucherId);
+                if (!live || live.stock <= 0) return null;
+                return { ...item, maxStock: live.stock, quantity: Math.min(item.quantity, live.stock) };
+              }
+              return item;
+            })
+            .filter(Boolean) as CartItem[]
+        );
+      }
+    } catch {}
+  }, []);
+
+  useLiveSync(refreshCatalog, {
+    intervalMs: 20000,
+    paused: loading || isCustomerModalOpen || isPrinterModalOpen || isCameraScannerOpen || !!completedSale,
+  });
 
   // Auto-connect to previously paired printer on mount
   useEffect(() => {
@@ -346,8 +412,11 @@ export default function PosClient({
         cashierName: sale.cashier?.name || cashierName,
         customerName: sale.customerName || sale.customer?.name || "",
         paymentMethod: sale.paymentMethod,
+        paymentStatus: sale.paymentStatus,
+        paidMethod: sale.paidMethod || undefined,
+        dueDate: sale.dueDate || undefined,
         totalAmount: sale.totalAmount,
-        discount: 0,
+        discount: sale.discount || 0,
         finalAmount: sale.finalAmount,
         cashGiven: sale.cashGiven,
         changeGiven: sale.changeGiven,
@@ -388,21 +457,21 @@ export default function PosClient({
   const changeGiven = paymentMethod === "CASH" ? Math.max(0, cashGiven - finalTotal) : 0;
   const remainingDebt = paymentMethod === "CREDIT" ? Math.max(0, finalTotal - cashGiven) : 0;
 
-  // Add Product to Cart
+  // Add Product to Cart (functional update safe for rapid barcode scans)
   const addProductToCart = (p: Product) => {
     if (p.stock <= 0) return;
-    const existing = cart.find((item) => item.productId === p.id);
-
-    if (existing) {
-      if (existing.quantity >= p.stock) return;
-      setCart(
-        cart.map((item) =>
-          item.productId === p.id ? { ...item, quantity: item.quantity + 1 } : item
-        )
-      );
-    } else {
-      setCart([
-        ...cart,
+    setCart((prev) => {
+      const existing = prev.find((item) => item.productId === p.id);
+      if (existing) {
+        if (existing.quantity >= p.stock) return prev;
+        return prev.map((item) =>
+          item.productId === p.id
+            ? { ...item, quantity: item.quantity + 1, maxStock: p.stock }
+            : item
+        );
+      }
+      return [
+        ...prev,
         {
           id: `prod-${p.id}`,
           itemType: "PRODUCT",
@@ -414,25 +483,25 @@ export default function PosClient({
           quantity: 1,
           maxStock: p.stock,
         },
-      ]);
-    }
+      ];
+    });
   };
 
-  // Add Voucher to Cart
+  // Add Voucher to Cart (functional update safe for rapid scans)
   const addVoucherToCart = (v: Voucher) => {
     if (v.stock <= 0) return;
-    const existing = cart.find((item) => item.voucherId === v.id);
-
-    if (existing) {
-      if (existing.quantity >= v.stock) return;
-      setCart(
-        cart.map((item) =>
-          item.voucherId === v.id ? { ...item, quantity: item.quantity + 1 } : item
-        )
-      );
-    } else {
-      setCart([
-        ...cart,
+    setCart((prev) => {
+      const existing = prev.find((item) => item.voucherId === v.id);
+      if (existing) {
+        if (existing.quantity >= v.stock) return prev;
+        return prev.map((item) =>
+          item.voucherId === v.id
+            ? { ...item, quantity: item.quantity + 1, maxStock: v.stock }
+            : item
+        );
+      }
+      return [
+        ...prev,
         {
           id: `vouch-${v.id}`,
           itemType: "VOUCHER",
@@ -444,13 +513,13 @@ export default function PosClient({
           quantity: 1,
           maxStock: v.stock,
         },
-      ]);
-    }
+      ];
+    });
   };
 
   const updateQuantity = (id: string, delta: number) => {
-    setCart(
-      cart
+    setCart((prev) =>
+      prev
         .map((item) => {
           if (item.id === id) {
             const nextQty = item.quantity + delta;
@@ -527,6 +596,18 @@ export default function PosClient({
         return;
       }
 
+      const inCartVoucher = cart.find((i) => i.voucherId === matchedVoucher.id);
+      if (inCartVoucher && inCartVoucher.quantity >= matchedVoucher.stock) {
+        playErrorBeep();
+        setScanToast({
+          type: "warning",
+          text: `Stok tidak mencukupi untuk menambah Voucher "${matchedVoucher.operator} ${matchedVoucher.nominal}" lagi.`,
+          detail: `Maksimal stok tersedia: ${matchedVoucher.stock}`,
+        });
+        setTimeout(() => setScanToast(null), 3000);
+        return;
+      }
+
       addVoucherToCart(matchedVoucher);
       playSuccessBeep();
       setScanToast({
@@ -541,7 +622,7 @@ export default function PosClient({
     playErrorBeep();
     setScanToast({
       type: "error",
-      text: `Produk dengan kode "${code}" tidak ditemukan di database SQLite lokal.`,
+      text: `Produk dengan kode "${code}" tidak ditemukan di server.`,
       detail: "Pastikan barcode sudah didaftarkan pada menu Master Produk.",
     });
     setTimeout(() => setScanToast(null), 3500);
@@ -617,11 +698,15 @@ export default function PosClient({
       if (!res.ok) throw new Error(data.error || "Gagal membuat pelanggan baru");
 
       const createdCustomer = data.customer;
-      setCustomers([createdCustomer, ...customers]);
+      setCustomers((prev) => {
+        const exists = prev.some((c) => c.id === createdCustomer.id);
+        return exists ? prev.map((c) => (c.id === createdCustomer.id ? createdCustomer : c)) : [createdCustomer, ...prev];
+      });
       setSelectedCustomer(createdCustomer);
       setIsCustomerModalOpen(false);
       setNewCustomerForm({ name: "", phone: "", address: "" });
       setCustomerModalTab("PICK");
+      notifyDataChanged("customers");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -706,18 +791,24 @@ export default function PosClient({
         })
       );
 
-      // Display receipt modal & reset cart & storage
+      // Display receipt modal & reset cart, customer, payment method & storage
       setCompletedSale(data.sale);
       setCart([]);
+      setSelectedCustomer(null);
+      setPaymentMethod("CASH");
       setCashGiven(0);
       setCreditDueDate("");
       setCreditNotes("");
       if (typeof window !== "undefined") {
         localStorage.removeItem("chicha_pos_cart");
+        localStorage.removeItem("chicha_pos_customer");
       }
 
-      // Auto-print if Printer is already connected
-      if (printerManager.isConnected()) {
+      router.refresh();
+      notifyDataChanged("sales");
+
+      // Auto-print only if storeSetting.autoPrint is enabled AND printer is connected
+      if (storeSetting.autoPrint && printerManager.isConnected()) {
         setTimeout(() => {
           handlePrintReceiptThermal(data.sale);
         }, 300);
@@ -1173,7 +1264,10 @@ export default function PosClient({
             <div className="grid grid-cols-4 gap-1.5">
               <button
                 type="button"
-                onClick={() => setPaymentMethod("CASH")}
+                onClick={() => {
+                  setPaymentMethod("CASH");
+                  setCashGiven(0);
+                }}
                 className={`py-2 px-1 rounded-xl text-xs font-bold border flex flex-col items-center gap-1 transition-all ${
                   paymentMethod === "CASH"
                     ? "bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm"
@@ -1186,7 +1280,10 @@ export default function PosClient({
 
               <button
                 type="button"
-                onClick={() => setPaymentMethod("QRIS")}
+                onClick={() => {
+                  setPaymentMethod("QRIS");
+                  setCashGiven(0);
+                }}
                 className={`py-2 px-1 rounded-xl text-xs font-bold border flex flex-col items-center gap-1 transition-all ${
                   paymentMethod === "QRIS"
                     ? "bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm"
@@ -1199,7 +1296,10 @@ export default function PosClient({
 
               <button
                 type="button"
-                onClick={() => setPaymentMethod("TRANSFER")}
+                onClick={() => {
+                  setPaymentMethod("TRANSFER");
+                  setCashGiven(0);
+                }}
                 className={`py-2 px-1 rounded-xl text-xs font-bold border flex flex-col items-center gap-1 transition-all ${
                   paymentMethod === "TRANSFER"
                     ? "bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm"
@@ -1214,6 +1314,7 @@ export default function PosClient({
                 type="button"
                 onClick={() => {
                   setPaymentMethod("CREDIT");
+                  setCashGiven(0);
                   if (!selectedCustomer) {
                     setIsCustomerModalOpen(true);
                   }

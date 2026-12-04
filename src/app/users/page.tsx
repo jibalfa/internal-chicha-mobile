@@ -5,6 +5,8 @@ import AppShell from "@/components/layout/AppShell";
 import UserManagementClient from "./UserManagementClient";
 import { prisma } from "@/lib/prisma";
 
+export const dynamic = "force-dynamic";
+
 export default async function UsersPage() {
   const session = await getSession();
 
@@ -37,7 +39,10 @@ export default async function UsersPage() {
 
   return (
     <AppShell user={session}>
-      <UserManagementClient initialUsers={JSON.parse(JSON.stringify(initialUsers))} />
+      <UserManagementClient
+        initialUsers={JSON.parse(JSON.stringify(initialUsers))}
+        currentUserId={session.userId}
+      />
     </AppShell>
   );
 }

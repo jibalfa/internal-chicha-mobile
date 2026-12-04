@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   UserCheck,
   Plus,
@@ -22,6 +23,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
+import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
 export interface VoucherDebtItem {
   id: string;
@@ -90,7 +93,12 @@ export default function VoucherDebtsTab({
   onRefreshSales,
   userRole,
 }: VoucherDebtsTabProps) {
+  const router = useRouter();
   const [debts, setDebts] = useState<VoucherDebt[]>(initialDebts);
+
+  useEffect(() => {
+    setDebts(initialDebts);
+  }, [initialDebts]);
   const [filterStatus, setFilterStatus] = useState<"ALL" | "UNPAID" | "PAID" | "CANCELLED">("UNPAID");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
@@ -117,9 +125,11 @@ export default function VoucherDebtsTab({
   ]);
 
   // Refresh Debts from server
-  const fetchDebts = async () => {
+  const fetchDebts = useCallback(async () => {
     try {
-      const res = await fetch("/api/vouchers/debts");
+      const res = await fetch(`/api/vouchers/debts?_t=${Date.now()}`, {
+        cache: "no-store",
+      });
       const data = await res.json();
       if (res.ok && data.debts) {
         setDebts(data.debts);
@@ -127,34 +137,36 @@ export default function VoucherDebtsTab({
     } catch (err) {
       console.error("Failed to fetch debts", err);
     }
-  };
+  }, []);
 
-  // Metrics calculation
+  useLiveSync(fetchDebts, {
+    intervalMs: 20000,
+    paused: isAddModalOpen || isPayModalOpen || !!debtToCancel || loading,
+  });
+
+  // Metrics calculation (WIB)
   const metrics = useMemo(() => {
     const unpaid = debts.filter((d) => d.status === "UNPAID");
     const unpaidCount = unpaid.length;
     const unpaidTotal = unpaid.reduce((sum, d) => sum + d.totalAmount, 0);
 
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    const todayWIB = getWIBDateString();
+    const threeDaysLaterWIB = shiftWIBDateString(todayWIB, 3);
 
     const paidToday = debts.filter(
-      (d) => d.status === "PAID" && d.paidAt && new Date(d.paidAt) >= todayStart && new Date(d.paidAt) <= todayEnd
+      (d) =>
+        d.status === "PAID" &&
+        d.paidAt &&
+        getWIBDateString(new Date(d.paidAt)) === todayWIB
     );
     const paidTodayCount = paidToday.length;
     const paidTodayTotal = paidToday.reduce((sum, d) => sum + d.totalAmount, 0);
 
-    // Due Soon: UNPAID and dueDate within 3 days or overdue
-    const now = new Date();
-    const threeDaysLater = new Date();
-    threeDaysLater.setDate(threeDaysLater.getDate() + 3);
-
+    // Due Soon: UNPAID and dueDate within 3 days or overdue (WIB calendar date)
     const dueSoonCount = unpaid.filter((d) => {
       if (!d.dueDate) return false;
-      const due = new Date(d.dueDate);
-      return due <= threeDaysLater;
+      const dueWIB = getWIBDateString(new Date(d.dueDate));
+      return dueWIB <= threeDaysLaterWIB;
     }).length;
 
     return {
@@ -273,7 +285,7 @@ export default function VoucherDebtsTab({
         body: JSON.stringify({
           customerName: customerName.trim(),
           customerPhone: customerPhone.trim() || null,
-          dueDate: dueDate ? new Date(dueDate).toISOString() : null,
+          dueDate: dueDate || null,
           notes: notes.trim() || null,
           items: debtItems.map((i) => ({
             voucherId: i.voucherId,
@@ -291,6 +303,8 @@ export default function VoucherDebtsTab({
       // Refresh data
       await fetchDebts();
       await onRefreshVouchers();
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -338,6 +352,8 @@ export default function VoucherDebtsTab({
       // Refresh data
       await fetchDebts();
       await onRefreshSales();
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -368,6 +384,8 @@ export default function VoucherDebtsTab({
       // Refresh data
       await fetchDebts();
       await onRefreshVouchers();
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -392,17 +410,18 @@ export default function VoucherDebtsTab({
 
     const dueStr = debt.dueDate
       ? ` yang dijanjikan pada ${new Date(debt.dueDate).toLocaleDateString("id-ID", {
+          timeZone: "Asia/Jakarta",
           day: "numeric",
           month: "short",
           year: "numeric",
         })}`
       : "";
 
-    const text = `Halo Kak/Pak/Bu *${debt.customerName}*, salam dari Chicha Mobile 😊.%0A%0AMengingatkan untuk catatan bon voucher fisik:%0A- *${itemsStr}*%0ATotal tagihan: *${formatRupiah(
+    const rawText = `Halo Kak/Pak/Bu *${debt.customerName}*, salam dari Chicha Mobile 😊.\n\nMengingatkan untuk catatan bon voucher fisik:\n- *${itemsStr}*\nTotal tagihan: *${formatRupiah(
       debt.totalAmount
-    )}*${dueStr}.%0A%0AMohon konfirmasi atau dapat dilunasi saat mampir ke konter ya. Terima kasih banyak! 🙏`;
+    )}*${dueStr}.\n\nMohon konfirmasi atau dapat dilunasi saat mampir ke konter ya. Terima kasih banyak! 🙏`;
 
-    const url = `https://wa.me/${phone}?text=${text}`;
+    const url = `https://wa.me/${phone}?text=${encodeURIComponent(rawText)}`;
     window.open(url, "_blank");
   };
 
@@ -581,7 +600,9 @@ export default function VoucherDebtsTab({
                   const isCancelled = debt.status === "CANCELLED";
 
                   const isOverdue =
-                    isUnpaid && debt.dueDate && new Date(debt.dueDate) < new Date();
+                    isUnpaid &&
+                    debt.dueDate &&
+                    getWIBDateString(new Date(debt.dueDate)) < getWIBDateString();
 
                   return (
                     <tr
@@ -615,6 +636,7 @@ export default function VoucherDebtsTab({
                           <p className="font-mono text-xs font-semibold text-slate-700">{debt.debtNumber}</p>
                           <p className="text-[10px] text-slate-400">
                             {new Date(debt.createdAt).toLocaleDateString("id-ID", {
+                              timeZone: "Asia/Jakarta",
                               day: "numeric",
                               month: "short",
                               year: "numeric",
@@ -689,6 +711,7 @@ export default function VoucherDebtsTab({
                               <Calendar className="w-3.5 h-3.5 shrink-0" />
                               <span>
                                 {new Date(debt.dueDate).toLocaleDateString("id-ID", {
+                                  timeZone: "Asia/Jakarta",
                                   day: "numeric",
                                   month: "short",
                                   year: "numeric",
@@ -709,6 +732,7 @@ export default function VoucherDebtsTab({
                             <p className="text-[10px] text-emerald-600 font-medium">
                               Lunas:{" "}
                               {new Date(debt.paidAt).toLocaleDateString("id-ID", {
+                                timeZone: "Asia/Jakarta",
                                 day: "numeric",
                                 month: "short",
                                 hour: "2-digit",

@@ -12,6 +12,8 @@ const updateVoucherSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function PUT(
   request: NextRequest,
   { params }: { params: { id: string } }
@@ -20,6 +22,7 @@ export async function PUT(
   if (!session || (session.role !== "OWNER" && session.role !== "CASHIER")) {
     return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
   }
+  const isOwner = session.role === "OWNER";
 
   try {
     const body = await request.json();
@@ -47,7 +50,8 @@ export async function PUT(
         const v = await tx.voucher.update({
           where: { id: params.id },
           data: {
-            ...(costPrice !== undefined ? { costPrice } : {}),
+            // Kasir tidak boleh menimpa harga modal (costPrice) voucher
+            ...(isOwner && costPrice !== undefined ? { costPrice } : {}),
             ...(sellingPrice !== undefined ? { sellingPrice } : {}),
             ...(stock !== undefined ? { stock } : {}),
             ...(minStock !== undefined ? { minStock } : {}),
@@ -74,7 +78,10 @@ export async function PUT(
       return updated;
     }, { operationName: "Update Voucher" });
 
-    return NextResponse.json({ success: true, voucher: result });
+    return NextResponse.json({
+      success: true,
+      voucher: isOwner ? result : { ...result, costPrice: 0 },
+    });
   } catch (error: any) {
     console.error("PUT Voucher Error:", error);
     return NextResponse.json(
@@ -101,6 +108,7 @@ export async function DELETE(
           _count: {
             select: {
               saleItems: true,
+              debtItems: true,
             },
           },
         },
@@ -110,8 +118,8 @@ export async function DELETE(
         throw new Error("Voucher tidak ditemukan");
       }
 
-      // Jika voucher sudah pernah terjual, lakukan soft-delete agar laporan transaksi tetap aman
-      if (voucher._count.saleItems > 0) {
+      // Jika voucher sudah pernah terjual atau tercatat pada bon/hutang, lakukan soft-delete agar laporan tetap aman
+      if (voucher._count.saleItems > 0 || voucher._count.debtItems > 0) {
         await prisma.voucher.update({
           where: { id: params.id },
           data: { isActive: false },
@@ -119,17 +127,19 @@ export async function DELETE(
 
         return {
           softDeleted: true,
-          message: "Voucher dinonaktifkan dari katalog karena memiliki riwayat penjualan",
+          message: "Voucher dinonaktifkan dari katalog karena memiliki riwayat transaksi",
         };
       }
 
-      // Jika belum ada penjualan, hapus riwayat mutasi stok lalu hapus permanen
-      await prisma.voucherMovement.deleteMany({
-        where: { voucherId: params.id },
-      });
+      // Jika belum ada transaksi, hapus riwayat mutasi stok lalu hapus permanen secara atomik
+      await prisma.$transaction(async (tx) => {
+        await tx.voucherMovement.deleteMany({
+          where: { voucherId: params.id },
+        });
 
-      await prisma.voucher.delete({
-        where: { id: params.id },
+        await tx.voucher.delete({
+          where: { id: params.id },
+        });
       });
 
       return {

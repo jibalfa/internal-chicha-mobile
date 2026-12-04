@@ -4,6 +4,8 @@ import { redirect } from "next/navigation";
 import AppShell from "@/components/layout/AppShell";
 import ReportsClient from "./ReportsClient";
 
+export const dynamic = "force-dynamic";
+
 export default async function ReportsPage() {
   const session = await getSession();
 

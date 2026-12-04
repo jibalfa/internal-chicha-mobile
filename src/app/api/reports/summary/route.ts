@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getWIBPeriodRange } from "@/lib/wibTime";
+import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const session = await getSession();
@@ -40,7 +43,7 @@ export async function GET(request: NextRequest) {
           { createdAt: dateFilter },
           {
             paymentMethod: "CREDIT",
-            paymentStatus: "PAID",
+            paymentStatus: { in: ["PAID", "PARTIAL"] },
             paidAt: dateFilter,
           },
         ],
@@ -95,14 +98,15 @@ export async function GET(request: NextRequest) {
     for (const sale of sales) {
       const isCreatedInPeriod = sale.createdAt >= startDate && sale.createdAt <= endDate;
       const isSettledInPeriod = sale.paidAt && sale.paidAt >= startDate && sale.paidAt <= endDate;
+      const allocatedItems = allocateSaleItemsNetRevenue<any>(sale);
 
-      // Omzet & Profit dihitung saat transaksi dibuat
+      // Omzet & Profit dihitung setelah distribusi diskon proporsional per item
       if (isCreatedInPeriod) {
-        for (const item of sale.items) {
+        for (const item of allocatedItems) {
           if (item.itemType === "PRODUCT") {
-            posRevenue += item.subtotal;
+            posRevenue += item.netSubtotal;
             posCost += item.costPrice * item.quantity;
-            posProfit += item.profit;
+            posProfit += item.netProfit;
             posProductItemsCount += item.quantity;
 
             const pKey = item.productId || item.itemName;
@@ -116,12 +120,12 @@ export async function GET(request: NextRequest) {
               };
             }
             topProductsMap[pKey].qty += item.quantity;
-            topProductsMap[pKey].revenue += item.subtotal;
-            topProductsMap[pKey].profit += item.profit;
+            topProductsMap[pKey].revenue += item.netSubtotal;
+            topProductsMap[pKey].profit += item.netProfit;
           } else if (item.itemType === "VOUCHER") {
-            voucherRevenue += item.subtotal;
+            voucherRevenue += item.netSubtotal;
             voucherCost += item.costPrice * item.quantity;
-            voucherProfit += item.profit;
+            voucherProfit += item.netProfit;
             voucherSoldPcs += item.quantity;
 
             const op = item.voucher?.operator || "Lainnya";
@@ -129,8 +133,8 @@ export async function GET(request: NextRequest) {
               operatorVoucherMap[op] = { operator: op, qty: 0, revenue: 0, profit: 0 };
             }
             operatorVoucherMap[op].qty += item.quantity;
-            operatorVoucherMap[op].revenue += item.subtotal;
-            operatorVoucherMap[op].profit += item.profit;
+            operatorVoucherMap[op].revenue += item.netSubtotal;
+            operatorVoucherMap[op].profit += item.netProfit;
 
             const vKey = item.voucherId || item.itemName;
             if (!topVouchersMap[vKey]) {
@@ -143,49 +147,57 @@ export async function GET(request: NextRequest) {
               };
             }
             topVouchersMap[vKey].qty += item.quantity;
-            topVouchersMap[vKey].revenue += item.subtotal;
-            topVouchersMap[vKey].profit += item.profit;
+            topVouchersMap[vKey].revenue += item.netSubtotal;
+            topVouchersMap[vKey].profit += item.netProfit;
           }
         }
       }
 
-      // Arus Kas Fisik & Non-Tunai
+      // Arus Kas Fisik & Non-Tunai (setelah diskon)
       if (sale.paymentMethod === "CASH" && isCreatedInPeriod) {
-        for (const item of sale.items) {
+        for (const item of allocatedItems) {
           if (item.itemType === "PRODUCT") {
-            cashPos += item.subtotal;
+            cashPos += item.netSubtotal;
           } else if (item.itemType === "VOUCHER") {
-            cashVoucher += item.subtotal;
+            cashVoucher += item.netSubtotal;
           }
         }
-      } else if (sale.paymentMethod === "CREDIT" && isSettledInPeriod) {
-        // Pelunasan nota piutang dihitung pada hari nota dilunaskan (paidAt)
+      } else if (sale.paymentMethod === "CREDIT") {
         const method = (sale.paidMethod || "CASH").toUpperCase();
-        const amountPaid =
-          sale.paymentStatus === "PAID"
-            ? sale.finalAmount
-            : Math.min(sale.cashGiven || 0, sale.finalAmount);
+        if (isSettledInPeriod) {
+          const amountPaid =
+            sale.paymentStatus === "PAID"
+              ? sale.finalAmount
+              : Math.min(sale.cashGiven || 0, sale.finalAmount);
 
-        if (method === "CASH") {
-          cashSettledDebt += amountPaid;
-        } else if (method === "QRIS" || method === "TRANSFER") {
-          nonCashSettledDebt += amountPaid;
+          if (method === "CASH") {
+            cashSettledDebt += amountPaid;
+          } else if (method === "QRIS" || method === "TRANSFER") {
+            nonCashSettledDebt += amountPaid;
+          }
+
+          settledDebtList.push({
+            id: sale.id,
+            invoiceNumber: sale.invoiceNumber,
+            customerName: sale.customerName || sale.customer?.name || "Pelanggan Bon",
+            finalAmount: amountPaid,
+            paidMethod: method,
+            paidAt: sale.paidAt ? sale.paidAt.toISOString() : "",
+          });
+        } else if (isCreatedInPeriod && sale.paymentStatus === "PARTIAL" && (sale.cashGiven || 0) > 0) {
+          const dpAmount = Math.min(sale.cashGiven || 0, sale.finalAmount);
+          if (method === "QRIS" || method === "TRANSFER") {
+            nonCashSettledDebt += dpAmount;
+          } else {
+            cashSettledDebt += dpAmount;
+          }
         }
-
-        settledDebtList.push({
-          id: sale.id,
-          invoiceNumber: sale.invoiceNumber,
-          customerName: sale.customer?.name || "Pelanggan Bon",
-          finalAmount: amountPaid,
-          paidMethod: method,
-          paidAt: sale.paidAt ? sale.paidAt.toISOString() : "",
-        });
       } else if (isCreatedInPeriod && (sale.paymentMethod === "QRIS" || sale.paymentMethod === "TRANSFER")) {
-        for (const item of sale.items) {
+        for (const item of allocatedItems) {
           if (item.itemType === "PRODUCT") {
-            nonCashPos += item.subtotal;
+            nonCashPos += item.netSubtotal;
           } else if (item.itemType === "VOUCHER") {
-            nonCashVoucher += item.subtotal;
+            nonCashVoucher += item.netSubtotal;
           }
         }
       }
@@ -215,7 +227,8 @@ export async function GET(request: NextRequest) {
     let cashDigitalCount = 0;
     let nonCashDigitalCount = 0;
     for (const trx of digitalSuccess) {
-      if (((trx as any).paymentMethod || "CASH").toUpperCase() === "QRIS") {
+      const pMethod = ((trx as any).paymentMethod || "CASH").toUpperCase();
+      if (pMethod === "QRIS" || pMethod === "TRANSFER") {
         nonCashDigital += trx.sellingPrice;
         nonCashDigitalCount += 1;
       } else {
@@ -308,10 +321,17 @@ export async function GET(request: NextRequest) {
       expenseCategoryMap[e.category] = (expenseCategoryMap[e.category] || 0) + e.amount;
     }
 
+    // Hitung jumlah nota piutang belum lunas agar badge tab Piutang langsung tampil
+    const unpaidReceivablesCount = await prisma.sale.count({
+      where: {
+        paymentMethod: "CREDIT",
+        paymentStatus: { in: ["UNPAID", "PARTIAL"] },
+      },
+    });
+
     // 5. Total Rekonsiliasi Uang Kas Fisik di Laci (WIB)
-    // Sesuai formula ChiCha Mobile: Kas Masuk dikurangi Hak Komisi Teknisi dan Beban Operasional Kas
     const totalCashIn = cashPos + cashVoucher + cashService + cashDigital + cashSettledDebt;
-    const netDrawerCash = Math.max(0, totalCashIn - serviceTechnicianFee - cashExpense);
+    const netDrawerCash = totalCashIn - serviceTechnicianFee - cashExpense;
     const totalNonCash = nonCashPos + nonCashVoucher + nonCashDigital + nonCashService + nonCashSettledDebt;
 
     // 6. Combined Financial Calculation (P&L) - Inclusive of Service Division
@@ -339,6 +359,7 @@ export async function GET(request: NextRequest) {
         grossMarginPercent: Number(grossMarginPercent.toFixed(1)),
         netMarginPercent: Number(netMarginPercent.toFixed(1)),
         opexRatioPercent: Number(opexRatioPercent.toFixed(1)),
+        unpaidReceivablesCount,
       },
       physicalCash: {
         posCash: cashPos,

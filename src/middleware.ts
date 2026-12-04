@@ -40,12 +40,17 @@ export async function middleware(request: NextRequest) {
 
     // Role-based restrictions
     // Owner-only paths
-    const ownerOnlyPaths = ["/users", "/reports", "/analytics", "/settings"];
+    const ownerOnlyPaths = ["/users", "/reports", "/analytics", "/settings", "/technicians"];
     if (ownerOnlyPaths.some((p) => pathname.startsWith(p)) && role !== "OWNER") {
       return NextResponse.redirect(new URL("/dashboard", request.url));
     }
 
-    return NextResponse.next();
+    const response = NextResponse.next();
+    if (pathname.startsWith("/api/")) {
+      response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+      response.headers.set("Pragma", "no-cache");
+    }
+    return response;
   } catch (err) {
     // Invalid or expired token
     if (pathname.startsWith("/api/")) {

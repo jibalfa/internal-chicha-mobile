@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   const session = await getSession();
   if (!session) {
@@ -12,7 +14,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const productId = searchParams.get("productId");
     const type = searchParams.get("type");
-    const limit = parseInt(searchParams.get("limit") || "100", 10);
+    const limit = Math.min(300, Math.max(1, parseInt(searchParams.get("limit") || "100", 10) || 100));
 
     const where: any = {};
     if (productId && productId !== "ALL") where.productId = productId;

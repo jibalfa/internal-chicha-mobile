@@ -4,6 +4,9 @@ import { prisma } from "@/lib/prisma";
 import ExcelJS from "exceljs";
 import { getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
 import { classifySaleItem } from "@/lib/itemClassification";
+import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+
+export const dynamic = "force-dynamic";
 
 const C = {
   navyHeader: "FF1E3A8A",
@@ -41,16 +44,24 @@ export async function GET(request: NextRequest) {
       orderBy: { name: "asc" },
     });
 
-    // 1. Fetch Sales
+    // 1. Fetch Sales — HANYA transaksi yang SUDAH TERBAYAR (PAID)
+    // Nota / Kredit yang belum lunas (UNPAID / PARTIAL) dan CANCELLED TIDAK dimasukkan ke Rekap Harian
     const sales = await prisma.sale.findMany({
       where: {
-        paymentStatus: { not: "CANCELLED" },
+        paymentStatus: "PAID",
         OR: [
-          { createdAt: { gte: startOfDay, lte: endOfDay } },
+          {
+            paymentMethod: { not: "CREDIT" },
+            createdAt: { gte: startOfDay, lte: endOfDay },
+          },
           {
             paymentMethod: "CREDIT",
-            paymentStatus: "PAID",
             paidAt: { gte: startOfDay, lte: endOfDay },
+          },
+          {
+            paymentMethod: "CREDIT",
+            paidAt: null,
+            createdAt: { gte: startOfDay, lte: endOfDay },
           },
         ],
       },
@@ -69,19 +80,18 @@ export async function GET(request: NextRequest) {
     let aksesorisRevenue = 0;
 
     for (const sale of sales) {
-      if (sale.createdAt >= startOfDay && sale.createdAt <= endOfDay) {
-        for (const item of sale.items) {
-          const group = classifySaleItem({
-            itemType: item.itemType,
-            itemName: item.itemName,
-            productType: item.product?.type,
-            categoryName: item.product?.category?.name,
-          });
-          if (group === "VOUCHER_AQUA_TISU") {
-            voucherAquaTisuRevenue += item.subtotal;
-          } else {
-            aksesorisRevenue += item.subtotal;
-          }
+      const allocatedItems = allocateSaleItemsNetRevenue(sale);
+      for (const item of allocatedItems) {
+        const group = classifySaleItem({
+          itemType: item.itemType,
+          itemName: item.itemName,
+          productType: item.product?.type,
+          categoryName: item.product?.category?.name,
+        });
+        if (group === "VOUCHER_AQUA_TISU") {
+          voucherAquaTisuRevenue += item.netSubtotal;
+        } else {
+          aksesorisRevenue += item.netSubtotal;
         }
       }
     }

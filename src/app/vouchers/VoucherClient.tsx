@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   Ticket,
   Plus,
@@ -23,6 +24,8 @@ import {
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
 import { sortVouchers } from "@/lib/voucher-sort";
+import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
 interface Voucher {
   id: string;
@@ -96,12 +99,8 @@ const formatIndoDate = (dateStr: string) => {
   return dateStr;
 };
 
-const getTodayString = () => new Date().toISOString().slice(0, 10);
-const getYesterdayString = () => {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return d.toISOString().slice(0, 10);
-};
+const getTodayString = () => getWIBDateString();
+const getYesterdayString = () => shiftWIBDateString(getWIBDateString(), -1);
 
 export default function VoucherClient({
   initialVouchers,
@@ -109,22 +108,35 @@ export default function VoucherClient({
   initialTodaySales = [],
   userRole,
 }: VoucherClientProps) {
+  const router = useRouter();
   const [vouchers, setVouchers] = useState<Voucher[]>(() => sortVouchers(initialVouchers));
   const [movements, setMovements] = useState<VoucherMovement[]>(initialMovements);
   const [todaySales, setTodaySales] = useState<TodaySaleItem[]>(initialTodaySales);
+
+  useEffect(() => {
+    setVouchers(sortVouchers(initialVouchers));
+  }, [initialVouchers]);
+
+  useEffect(() => {
+    setMovements(initialMovements);
+  }, [initialMovements]);
+
+  useEffect(() => {
+    setTodaySales(initialTodaySales);
+  }, [initialTodaySales]);
 
   const [activeTab, setActiveTab] = useState<"DAILY_SALES" | "CATALOG" | "RECAP" | "MOVEMENTS">("DAILY_SALES");
   const [selectedOperator, setSelectedOperator] = useState("Semua");
   const [search, setSearch] = useState("");
   const [onlyLowStock, setOnlyLowStock] = useState(false);
 
-  // Tanggal pencatatan & rekapan penjualan voucher (default: hari ini)
+  // Tanggal pencatatan & rekapan penjualan voucher (default: hari ini WIB)
   const [selectedRecordDate, setSelectedRecordDate] = useState<string>(getTodayString);
 
   // Riwayat Rekapan Voucher State
   const [recapRange, setRecapRange] = useState<"DAILY" | "WEEKLY" | "MONTHLY">("DAILY");
-  const [recapDate, setRecapDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
-  const [recapMonth, setRecapMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [recapDate, setRecapDate] = useState<string>(() => getWIBDateString());
+  const [recapMonth, setRecapMonth] = useState<string>(() => getWIBDateString().slice(0, 7));
   const [recapData, setRecapData] = useState<any>(null);
   const [recapLoading, setRecapLoading] = useState<boolean>(false);
   const [recapSourceFilter, setRecapSourceFilter] = useState<"ALL" | "POS" | "DAILY_RECORD">("ALL");
@@ -139,36 +151,32 @@ export default function VoucherClient({
 
       if (activeTab === "RECAP") {
         if (recapRange === "DAILY") {
-          startDate = `${recapDate}T00:00:00.000`;
-          endDate = `${recapDate}T23:59:59.999`;
+          startDate = recapDate;
+          endDate = recapDate;
         } else if (recapRange === "MONTHLY") {
           const parts = recapMonth.split("-").map(Number);
           if (parts.length === 2) {
             const year = parts[0];
             const month = parts[1];
-            const startMonth = new Date(year, month - 1, 1, 0, 0, 0, 0);
-            const endMonth = new Date(year, month, 0, 23, 59, 59, 999);
-            startDate = startMonth.toISOString();
-            endDate = endMonth.toISOString();
+            const lastDay = new Date(year, month, 0).getDate();
+            startDate = `${year}-${String(month).padStart(2, "0")}-01`;
+            endDate = `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
           }
         } else if (recapRange === "WEEKLY") {
-          const curr = new Date(recapDate);
-          const first = curr.getDate() - curr.getDay() + 1; // Monday
-          const monday = new Date(curr.setDate(first));
-          monday.setHours(0, 0, 0, 0);
-          const sunday = new Date(monday);
-          sunday.setDate(monday.getDate() + 6);
-          sunday.setHours(23, 59, 59, 999);
-          startDate = monday.toISOString();
-          endDate = sunday.toISOString();
+          const [y, m, d] = recapDate.split("-").map(Number);
+          const utcDate = new Date(Date.UTC(y, m - 1, d));
+          const day = utcDate.getUTCDay();
+          const diffToMonday = day === 0 ? -6 : 1 - day;
+          startDate = shiftWIBDateString(recapDate, diffToMonday);
+          endDate = shiftWIBDateString(startDate, 6);
         }
       } else if (activeTab === "DAILY_SALES") {
-        startDate = `${selectedRecordDate}T00:00:00.000`;
-        endDate = `${selectedRecordDate}T23:59:59.999`;
+        startDate = selectedRecordDate;
+        endDate = selectedRecordDate;
       }
 
       const query = startDate && endDate ? `?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}` : "";
-      const res = await fetch(`/api/reports/export${query}`);
+      const res = await fetch(`/api/reports/export${query}`, { cache: "no-store" });
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || "Gagal mengunduh file Excel laporan");
@@ -180,7 +188,7 @@ export default function VoucherClient({
       a.href = url;
 
       const disposition = res.headers.get("Content-Disposition");
-      let filename = `Laporan_ChiCha_Mobile_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      let filename = `Laporan_ChiCha_Mobile_${getWIBDateString()}.xlsx`;
       if (disposition && disposition.indexOf("filename=") !== -1) {
         const matches = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/.exec(disposition);
         if (matches != null && matches[1]) {
@@ -200,15 +208,17 @@ export default function VoucherClient({
     }
   };
 
-  const fetchRecapData = async (
+  const fetchRecapData = useCallback(async (
     range = recapRange,
     date = recapDate,
-    month = recapMonth
+    month = recapMonth,
+    silent = false
   ) => {
-    setRecapLoading(true);
+    if (!silent) setRecapLoading(true);
     try {
       const res = await fetch(
-        `/api/vouchers/recap?range=${range}&date=${date}&month=${month}`
+        `/api/vouchers/recap?range=${range}&date=${encodeURIComponent(date)}&month=${encodeURIComponent(month)}&_t=${Date.now()}`,
+        { cache: "no-store" }
       );
       const data = await res.json();
       if (res.ok) {
@@ -217,22 +227,23 @@ export default function VoucherClient({
     } catch (err) {
       console.error("Recap fetch error:", err);
     } finally {
-      setRecapLoading(false);
+      if (!silent) setRecapLoading(false);
     }
-  };
+  }, [recapRange, recapDate, recapMonth]);
 
   useEffect(() => {
     if (activeTab === "RECAP") {
       fetchRecapData(recapRange, recapDate, recapMonth);
     }
-  }, [activeTab, recapRange, recapDate, recapMonth]);
+  }, [activeTab, recapRange, recapDate, recapMonth, fetchRecapData]);
 
   // Refresh helpers
-  const refreshVouchersData = async () => {
+  const refreshVouchersData = useCallback(async () => {
     try {
+      const ts = Date.now();
       const [vouchersRes, movementsRes] = await Promise.all([
-        fetch("/api/vouchers"),
-        fetch("/api/vouchers/movements?limit=60"),
+        fetch(`/api/vouchers?_t=${ts}`, { cache: "no-store" }),
+        fetch(`/api/vouchers/movements?limit=60&_t=${ts}`, { cache: "no-store" }),
       ]);
       const vData = await vouchersRes.json();
       const mData = await movementsRes.json();
@@ -241,21 +252,24 @@ export default function VoucherClient({
     } catch (e) {
       console.error(e);
     }
-  };
+  }, []);
 
-  const refreshSalesData = async (date = selectedRecordDate) => {
+  const refreshSalesData = useCallback(async (date = selectedRecordDate) => {
     try {
-      const salesRes = await fetch(`/api/vouchers/daily-sales?date=${date}`);
+      const salesRes = await fetch(
+        `/api/vouchers/daily-sales?date=${encodeURIComponent(date)}&_t=${Date.now()}`,
+        { cache: "no-store" }
+      );
       const sData = await salesRes.json();
       if (sData.saleItems) setTodaySales(sData.saleItems);
     } catch (e) {
       console.error(e);
     }
-  };
+  }, [selectedRecordDate]);
 
   useEffect(() => {
     refreshSalesData(selectedRecordDate);
-  }, [selectedRecordDate]);
+  }, [selectedRecordDate, refreshSalesData]);
 
   // Remaining Stock inputs for daily sales recording (voucherId -> string input)
   // User enters REMAINING stock (SISA), so sold quantity is automatically calculated
@@ -300,6 +314,39 @@ export default function VoucherClient({
   const [loading, setLoading] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  const hasUnsavedSisaInputs = Object.values(remainingStockInputs).some((v) => v !== "");
+
+  const handleLiveSyncRefresh = useCallback(() => {
+    refreshVouchersData();
+    refreshSalesData(selectedRecordDate);
+    if (activeTab === "RECAP") {
+      fetchRecapData(recapRange, recapDate, recapMonth, true);
+    }
+  }, [
+    refreshVouchersData,
+    refreshSalesData,
+    selectedRecordDate,
+    activeTab,
+    fetchRecapData,
+    recapRange,
+    recapDate,
+    recapMonth,
+  ]);
+
+  useLiveSync(handleLiveSyncRefresh, {
+    intervalMs: 20000,
+    paused:
+      isAddModalOpen ||
+      isStockInModalOpen ||
+      !!editingVoucher ||
+      !!voucherToDelete ||
+      isCorrectionModalOpen ||
+      !!saleItemToDelete ||
+      hasUnsavedSisaInputs ||
+      loading,
+  });
 
   // Metrics
   const totalTypes = vouchers.length;
@@ -330,6 +377,11 @@ export default function VoucherClient({
     const subtotal = sold * voucher.sellingPrice;
     return { sisa, sold, subtotal };
   };
+
+  const totalSoldQty = vouchers.reduce((sum, v) => {
+    const { sold } = calculateItemSales(v);
+    return sum + sold;
+  }, 0);
 
   const totalEstimatedSales = vouchers.reduce((sum, v) => {
     const { subtotal } = calculateItemSales(v);
@@ -387,8 +439,10 @@ export default function VoucherClient({
       await Promise.all([
         refreshVouchersData(),
         refreshSalesData(selectedRecordDate),
-        activeTab === "RECAP" ? fetchRecapData(recapRange, recapDate, recapMonth) : Promise.resolve(),
+        activeTab === "RECAP" ? fetchRecapData(recapRange, recapDate, recapMonth, true) : Promise.resolve(),
       ]);
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -413,7 +467,7 @@ export default function VoucherClient({
     }
     setCorrectedDate(dateStr);
     setIsCorrectionModalOpen(true);
-    setErrorMessage(null);
+    setModalError(null);
   };
 
   const handleSaveCorrection = async (e: React.FormEvent) => {
@@ -421,7 +475,7 @@ export default function VoucherClient({
     if (!selectedCorrectionItem) return;
 
     setLoading(true);
-    setErrorMessage(null);
+    setModalError(null);
 
     try {
       const res = await fetch("/api/vouchers/daily-sales", {
@@ -445,10 +499,12 @@ export default function VoucherClient({
       await Promise.all([
         refreshVouchersData(),
         refreshSalesData(selectedRecordDate),
-        activeTab === "RECAP" ? fetchRecapData(recapRange, recapDate, recapMonth) : Promise.resolve(),
+        activeTab === "RECAP" ? fetchRecapData(recapRange, recapDate, recapMonth, true) : Promise.resolve(),
       ]);
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
-      setErrorMessage(err.message);
+      setModalError(err.message);
     } finally {
       setLoading(false);
     }
@@ -476,8 +532,10 @@ export default function VoucherClient({
       await Promise.all([
         refreshVouchersData(),
         refreshSalesData(selectedRecordDate),
-        activeTab === "RECAP" ? fetchRecapData(recapRange, recapDate, recapMonth) : Promise.resolve(),
+        activeTab === "RECAP" ? fetchRecapData(recapRange, recapDate, recapMonth, true) : Promise.resolve(),
       ]);
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -493,32 +551,36 @@ export default function VoucherClient({
       costPrice: v.costPrice,
       notes: "Penerimaan stok voucher fisik",
     });
-    setErrorMessage(null);
+    setModalError(null);
     setIsStockInModalOpen(true);
   };
 
   const handleCreateVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
-    setErrorMessage(null);
+    setModalError(null);
 
     try {
+      const payload: any = {
+        operator: newVoucherForm.operator,
+        nominal: newVoucherForm.nominal,
+        sellingPrice: Number(newVoucherForm.sellingPrice),
+        stock: Number(newVoucherForm.stock),
+        minStock: Number(newVoucherForm.minStock),
+      };
+      if (userRole === "OWNER") {
+        payload.costPrice = Number(newVoucherForm.costPrice);
+      }
+
       const res = await fetch("/api/vouchers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...newVoucherForm,
-          costPrice: Number(newVoucherForm.costPrice),
-          sellingPrice: Number(newVoucherForm.sellingPrice),
-          stock: Number(newVoucherForm.stock),
-          minStock: Number(newVoucherForm.minStock),
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal membuat voucher");
 
-      setVouchers((prev) => sortVouchers([...prev, data.voucher]));
       setIsAddModalOpen(false);
       setNewVoucherForm({
         operator: "Telkomsel",
@@ -528,8 +590,11 @@ export default function VoucherClient({
         stock: 0,
         minStock: 10,
       });
+      await refreshVouchersData();
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
-      setErrorMessage(err.message);
+      setModalError(err.message);
     } finally {
       setLoading(false);
     }
@@ -538,18 +603,22 @@ export default function VoucherClient({
   const handleStockIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
-    setErrorMessage(null);
+    setModalError(null);
 
     try {
+      const payload: any = {
+        voucherId: stockInForm.voucherId,
+        quantity: Number(stockInForm.quantity),
+        notes: stockInForm.notes,
+      };
+      if (userRole === "OWNER") {
+        payload.costPrice = Number(stockInForm.costPrice);
+      }
+
       const res = await fetch("/api/vouchers/stock-in", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          voucherId: stockInForm.voucherId,
-          quantity: Number(stockInForm.quantity),
-          costPrice: Number(stockInForm.costPrice),
-          notes: stockInForm.notes,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
@@ -558,10 +627,12 @@ export default function VoucherClient({
       setVouchers((prev) =>
         sortVouchers(prev.map((v) => (v.id === data.voucher.id ? data.voucher : v)))
       );
-      setMovements([data.movement, ...movements]);
+      setMovements((prev) => [data.movement, ...prev]);
       setIsStockInModalOpen(false);
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
-      setErrorMessage(err.message);
+      setModalError(err.message);
     } finally {
       setLoading(false);
     }
@@ -596,6 +667,8 @@ export default function VoucherClient({
         setEditingVoucher(null);
       }
       setSuccessMessage(data.message || "Voucher berhasil dihapus");
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
@@ -607,18 +680,22 @@ export default function VoucherClient({
     e.preventDefault();
     if (!editingVoucher) return;
     setLoading(true);
-    setErrorMessage(null);
+    setModalError(null);
     setSuccessMessage(null);
     try {
+      const payload: any = {
+        sellingPrice: Number(editingVoucher.sellingPrice),
+        stock: Number(editingVoucher.stock),
+        minStock: Number(editingVoucher.minStock),
+      };
+      if (userRole === "OWNER") {
+        payload.costPrice = Number(editingVoucher.costPrice);
+      }
+
       const res = await fetch(`/api/vouchers/${editingVoucher.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          costPrice: Number(editingVoucher.costPrice),
-          sellingPrice: Number(editingVoucher.sellingPrice),
-          stock: Number(editingVoucher.stock),
-          minStock: Number(editingVoucher.minStock),
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal memperbarui voucher");
@@ -630,9 +707,11 @@ export default function VoucherClient({
       );
       setEditingVoucher(null);
       setSuccessMessage("Data voucher & stok berhasil diperbarui!");
-      refreshVouchersData();
+      await refreshVouchersData();
+      router.refresh();
+      notifyDataChanged("vouchers");
     } catch (err: any) {
-      setErrorMessage(err.message);
+      setModalError(err.message);
     } finally {
       setLoading(false);
     }
@@ -672,22 +751,27 @@ export default function VoucherClient({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            onClick={handleExportExcel}
-            disabled={exportLoading}
-            className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/20 transition-all active:scale-[0.98] disabled:opacity-60"
-            title="Download Laporan Lengkap Multi-Sheet (Excel .xlsx)"
-          >
-            {exportLoading ? (
-              <RefreshCw className="w-4 h-4 animate-spin" />
-            ) : (
-              <FileSpreadsheet className="w-4 h-4" />
-            )}
-            <span>{exportLoading ? "Mengekspor..." : "Export Excel (.xlsx)"}</span>
-          </button>
+          {userRole === "OWNER" && (
+            <button
+              onClick={handleExportExcel}
+              disabled={exportLoading}
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/20 transition-all active:scale-[0.98] disabled:opacity-60"
+              title="Download Laporan Lengkap Multi-Sheet (Excel .xlsx)"
+            >
+              {exportLoading ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-4 h-4" />
+              )}
+              <span>{exportLoading ? "Mengekspor..." : "Export Excel (.xlsx)"}</span>
+            </button>
+          )}
 
           <button
-            onClick={() => setIsAddModalOpen(true)}
+            onClick={() => {
+              setModalError(null);
+              setIsAddModalOpen(true);
+            }}
             className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-600/20 transition-all active:scale-[0.98]"
           >
             <Plus className="w-4 h-4" />
@@ -1020,7 +1104,7 @@ export default function VoucherClient({
 
               <button
                 onClick={handleSaveDailySales}
-                disabled={loading || totalEstimatedSales === 0}
+                disabled={loading || totalSoldQty === 0}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-7 py-3.5 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white rounded-2xl font-bold text-sm shadow-lg shadow-indigo-600/25 transition-all disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
               >
                 <Save className="w-4 h-4" />
@@ -1094,7 +1178,11 @@ export default function VoucherClient({
                       const isPOS = item.sale?.invoiceNumber && !item.sale.invoiceNumber.startsWith("VCH-");
                       const itemDate = item.sale?.createdAt ? new Date(item.sale.createdAt) : null;
                       const timeStr = itemDate
-                        ? itemDate.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) + " WIB"
+                        ? itemDate.toLocaleTimeString("id-ID", {
+                            timeZone: "Asia/Jakarta",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          }) + " WIB"
                         : "-";
 
                       return (
@@ -1611,11 +1699,13 @@ export default function VoucherClient({
                     filteredRecapSales.map((item: any) => {
                       const date = new Date(item.createdAt);
                       const dateStr = date.toLocaleDateString("id-ID", {
+                        timeZone: "Asia/Jakarta",
                         day: "numeric",
                         month: "short",
                         year: "numeric",
                       });
                       const timeStr = date.toLocaleTimeString("id-ID", {
+                        timeZone: "Asia/Jakarta",
                         hour: "2-digit",
                         minute: "2-digit",
                       });
@@ -1726,7 +1816,13 @@ export default function VoucherClient({
                                     quantity: item.quantity,
                                     unitPrice: item.unitPrice,
                                     subtotal: item.subtotal,
-                                    voucherId: null,
+                                    voucherId: item.voucherId || null,
+                                    sale: {
+                                      id: item.saleId,
+                                      invoiceNumber: item.invoiceNumber,
+                                      createdAt: item.createdAt,
+                                      paymentMethod: item.paymentMethod,
+                                    },
                                   })
                                 }
                                 title="Koreksi kuantitas transaksi ini"
@@ -1782,7 +1878,12 @@ export default function VoucherClient({
                       <td className="py-3.5 px-3 text-right font-extrabold">
                         {userRole === "OWNER" ? (
                           <span className="text-amber-700">
-                            {formatRupiah(filteredRecapSales.reduce((sum: number, s: any) => sum + s.profit, 0))}
+                            {formatRupiah(
+                              filteredRecapSales.reduce(
+                                (sum: number, s: any) => sum + (s.isRealized ? s.profit : 0),
+                                0
+                              )
+                            )}
                           </span>
                         ) : (
                           <span className="text-slate-400 italic text-[11px]">Terkunci</span>
@@ -1923,7 +2024,10 @@ export default function VoucherClient({
                                 <span>+ Stok</span>
                               </button>
                               <button
-                                onClick={() => setEditingVoucher(v)}
+                                onClick={() => {
+                                  setModalError(null);
+                                  setEditingVoucher(v);
+                                }}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
                                 title="Edit Voucher"
                               >
@@ -1975,6 +2079,7 @@ export default function VoucherClient({
                   movements.map((m) => {
                     const isPositive = m.quantity > 0;
                     const dateStr = new Date(m.createdAt).toLocaleString("id-ID", {
+                      timeZone: "Asia/Jakarta",
                       dateStyle: "medium",
                       timeStyle: "short",
                     });
@@ -2044,9 +2149,9 @@ export default function VoucherClient({
               </button>
             </div>
 
-            {errorMessage && (
+            {modalError && (
               <div className="p-3 bg-rose-50 border border-rose-200 text-rose-600 text-xs rounded-xl">
-                {errorMessage}
+                {modalError}
               </div>
             )}
 
@@ -2162,9 +2267,9 @@ export default function VoucherClient({
               </button>
             </div>
 
-            {errorMessage && (
+            {modalError && (
               <div className="p-3 bg-rose-50 border border-rose-200 text-rose-600 text-xs rounded-xl">
-                {errorMessage}
+                {modalError}
               </div>
             )}
 
@@ -2207,23 +2312,25 @@ export default function VoucherClient({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Harga Modal (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={newVoucherForm.costPrice || ""}
-                    onChange={(e) =>
-                      setNewVoucherForm({ ...newVoucherForm, costPrice: Number(e.target.value) })
-                    }
-                    placeholder="0"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
+              <div className={`grid ${userRole === "OWNER" ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
+                {userRole === "OWNER" && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Harga Modal (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={newVoucherForm.costPrice || ""}
+                      onChange={(e) =>
+                        setNewVoucherForm({ ...newVoucherForm, costPrice: Number(e.target.value) })
+                      }
+                      placeholder="0"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -2315,9 +2422,9 @@ export default function VoucherClient({
               </button>
             </div>
 
-            {errorMessage && (
+            {modalError && (
               <div className="p-3 bg-rose-50 border border-rose-200 text-rose-600 text-xs rounded-xl">
-                {errorMessage}
+                {modalError}
               </div>
             )}
 
@@ -2366,20 +2473,22 @@ export default function VoucherClient({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Harga Beli / Modal Baru (Rp)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={stockInForm.costPrice}
-                  onChange={(e) =>
-                    setStockInForm({ ...stockInForm, costPrice: Number(e.target.value) })
-                  }
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+              {userRole === "OWNER" && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Harga Beli / Modal Baru (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={stockInForm.costPrice}
+                    onChange={(e) =>
+                      setStockInForm({ ...stockInForm, costPrice: Number(e.target.value) })
+                    }
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -2431,6 +2540,12 @@ export default function VoucherClient({
               </button>
             </div>
 
+            {modalError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-600 text-xs rounded-xl">
+                {modalError}
+              </div>
+            )}
+
             <form onSubmit={handleUpdateVoucher} className="space-y-3">
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80 space-y-1">
                 <div className="flex items-center gap-2">
@@ -2468,22 +2583,24 @@ export default function VoucherClient({
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Harga Modal (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={editingVoucher.costPrice}
-                    onChange={(e) =>
-                      setEditingVoucher({ ...editingVoucher, costPrice: Number(e.target.value) })
-                    }
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
+              <div className={`grid ${userRole === "OWNER" ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
+                {userRole === "OWNER" && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Harga Modal (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={editingVoucher.costPrice}
+                      onChange={(e) =>
+                        setEditingVoucher({ ...editingVoucher, costPrice: Number(e.target.value) })
+                      }
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">

@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getWIBDateString } from "@/lib/wibTime";
 import { z } from "zod";
+
+export const dynamic = "force-dynamic";
 
 const payDebtSchema = z.object({
   action: z.literal("PAY"),
@@ -9,10 +12,9 @@ const payDebtSchema = z.object({
   notes: z.string().optional(),
 });
 
-// Helper to generate Invoice Number: INV-YYYYMMDD-XXXX
+// Helper to generate Invoice Number: INV-YYYYMMDD-XXXX (WIB)
 async function generateInvoiceNumber(tx: any): Promise<string> {
-  const today = new Date();
-  const dateStr = today.toISOString().slice(0, 10).replace(/-/g, "");
+  const dateStr = getWIBDateString().replace(/-/g, "");
   const prefix = `INV-${dateStr}`;
 
   const lastSale = await tx.sale.findFirst({
@@ -56,7 +58,20 @@ export async function GET(
       return NextResponse.json({ error: "Data bon voucher tidak ditemukan" }, { status: 404 });
     }
 
-    return NextResponse.json({ debt });
+    const isOwner = session.role === "OWNER";
+    const sanitizedDebt = isOwner
+      ? debt
+      : {
+          ...debt,
+          items: debt.items.map((it) => ({
+            ...it,
+            costPrice: 0,
+            profit: 0,
+            voucher: it.voucher ? { ...it.voucher, costPrice: 0 } : it.voucher,
+          })),
+        };
+
+    return NextResponse.json({ debt: sanitizedDebt });
   } catch (error) {
     console.error("GET Single Debt Error:", error);
     return NextResponse.json({ error: "Gagal mengambil data bon voucher" }, { status: 500 });
@@ -104,6 +119,7 @@ export async function PUT(
       const invoiceNumber = await generateInvoiceNumber(tx);
 
       // Create Sale record to reflect financial income in sales, cash drawer, and reports
+      const now = new Date();
       const sale = await tx.sale.create({
         data: {
           invoiceNumber,
@@ -111,8 +127,13 @@ export async function PUT(
           discount: 0,
           finalAmount: debt.totalAmount,
           paymentMethod: paidMethod,
+          paymentStatus: "PAID",
+          paidAt: now,
+          paidMethod,
           cashGiven: debt.totalAmount,
           changeGiven: 0,
+          customerName: debt.customerName,
+          customerPhone: debt.customerPhone,
           notes: `Pelunasan Bon #${debt.debtNumber} (${debt.customerName})${payNotes ? " - " + payNotes.trim() : ""}`,
           cashierId: session.userId,
           items: {

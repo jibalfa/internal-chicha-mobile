@@ -61,10 +61,13 @@ export async function GET(request: NextRequest) {
 
       if (search) {
         where.OR = [
-          { trxNumber: { contains: search } },
-          { destinationNumber: { contains: search } },
-          { digitalProduct: { name: { contains: search } } },
-          { digitalProduct: { provider: { contains: search } } },
+          { trxNumber: { contains: search, mode: "insensitive" } },
+          { destinationNumber: { contains: search, mode: "insensitive" } },
+          { notes: { contains: search, mode: "insensitive" } },
+          { cashier: { name: { contains: search, mode: "insensitive" } } },
+          { digitalProduct: { name: { contains: search, mode: "insensitive" } } },
+          { digitalProduct: { provider: { contains: search, mode: "insensitive" } } },
+          { digitalProduct: { category: { contains: search, mode: "insensitive" } } },
         ];
       }
 
@@ -92,6 +95,7 @@ export async function GET(request: NextRequest) {
         }),
       ]);
 
+      let successCount = 0;
       let totalRevenue = 0;
       let totalProfit = 0;
       let cashAmount = 0;
@@ -100,6 +104,7 @@ export async function GET(request: NextRequest) {
 
       allMatching.forEach((trx: any) => {
         if (trx.status === "SUCCESS") {
+          successCount += 1;
           const price = trx.sellingPrice || 0;
           totalRevenue += price;
           if (isOwner) totalProfit += trx.profit || 0;
@@ -152,7 +157,7 @@ export async function GET(request: NextRequest) {
           hasPrev: page > 1,
         },
         summary: {
-          totalCount,
+          totalCount: successCount,
           totalRevenue,
           totalDiscount: 0,
           totalProfit,
@@ -192,6 +197,12 @@ export async function GET(request: NextRequest) {
               paymentMethod: "CREDIT",
               paidMethod: "CASH",
               paymentStatus: { in: ["PAID", "PARTIAL"] },
+            },
+            {
+              paymentMethod: "CREDIT",
+              paidMethod: null,
+              paymentStatus: "PARTIAL",
+              cashGiven: { gt: 0 },
             },
           ],
         });
@@ -267,6 +278,7 @@ export async function GET(request: NextRequest) {
       }),
     ]);
 
+    let activeCount = 0;
     let totalRevenue = 0;
     let totalDiscount = 0;
     let cashAmount = 0;
@@ -274,48 +286,80 @@ export async function GET(request: NextRequest) {
     let qrisAmount = 0;
     let creditAmount = 0;
 
+    const hasDateFilter = Object.keys(dateFilter).length > 0;
+    const inDateRange = (d?: Date | string | null) => {
+      if (!hasDateFilter) return true;
+      if (!d) return false;
+      const dt = new Date(d);
+      if (dateFilter.gte && dt < dateFilter.gte) return false;
+      if (dateFilter.lte && dt > dateFilter.lte) return false;
+      return true;
+    };
+
     allMatchingSales.forEach((s: any) => {
       // Abaikan transaksi yang berstatus dibatalkan (CANCELLED) dari rekap summary
       if (s.paymentStatus === "CANCELLED") return;
 
-      totalRevenue += s.finalAmount || 0;
-      totalDiscount += s.discount || 0;
+      const isCreatedInRange = inDateRange(s.createdAt);
+      const isPaidInRange = s.paidAt ? inDateRange(s.paidAt) : isCreatedInRange;
 
       if (s.paymentMethod === "CASH") {
+        activeCount += 1;
+        totalRevenue += s.finalAmount || 0;
+        totalDiscount += s.discount || 0;
         cashAmount += s.finalAmount || 0;
       } else if (s.paymentMethod === "TRANSFER") {
+        activeCount += 1;
+        totalRevenue += s.finalAmount || 0;
+        totalDiscount += s.discount || 0;
         transferAmount += s.finalAmount || 0;
       } else if (s.paymentMethod === "QRIS") {
+        activeCount += 1;
+        totalRevenue += s.finalAmount || 0;
+        totalDiscount += s.discount || 0;
         qrisAmount += s.finalAmount || 0;
       } else if (s.paymentMethod === "CREDIT") {
         const method = (s.paidMethod || "CASH").toUpperCase();
 
         if (s.paymentStatus === "PAID") {
-          // Nota LUNAS: nominal uang masuk diakui ke metode pembayaran pelunasan
-          if (method === "QRIS") {
-            qrisAmount += s.finalAmount || 0;
-          } else if (method === "TRANSFER") {
-            transferAmount += s.finalAmount || 0;
-          } else {
-            // CASH / Tunai laci kasir
-            cashAmount += s.finalAmount || 0;
+          // Nota LUNAS: hanya diakui pada periode pelunasan (paidAt) agar tidak terhitung ganda di hari buat & hari lunas
+          if (isPaidInRange) {
+            activeCount += 1;
+            totalRevenue += s.finalAmount || 0;
+            totalDiscount += s.discount || 0;
+            if (method === "QRIS") {
+              qrisAmount += s.finalAmount || 0;
+            } else if (method === "TRANSFER") {
+              transferAmount += s.finalAmount || 0;
+            } else {
+              cashAmount += s.finalAmount || 0;
+            }
           }
         } else if (s.paymentStatus === "PARTIAL") {
-          // Nota Bayar Sebagian (DP): uang yang sudah masuk diakui ke metode bayar, sisa piutang dicatat
           const paidPart = Math.min(s.cashGiven || 0, s.finalAmount || 0);
           const unpaidPart = Math.max(0, (s.finalAmount || 0) - paidPart);
-          creditAmount += unpaidPart;
-
-          if (method === "QRIS") {
-            qrisAmount += paidPart;
-          } else if (method === "TRANSFER") {
-            transferAmount += paidPart;
-          } else {
-            cashAmount += paidPart;
+          if (isCreatedInRange) {
+            activeCount += 1;
+            totalDiscount += s.discount || 0;
+            creditAmount += unpaidPart;
+          }
+          if (isPaidInRange) {
+            totalRevenue += paidPart;
+            if (method === "QRIS") {
+              qrisAmount += paidPart;
+            } else if (method === "TRANSFER") {
+              transferAmount += paidPart;
+            } else {
+              cashAmount += paidPart;
+            }
           }
         } else {
           // UNPAID: Belum lunas sama sekali, seluruh nominal adalah piutang nota
-          creditAmount += s.finalAmount || 0;
+          if (isCreatedInRange) {
+            activeCount += 1;
+            totalDiscount += s.discount || 0;
+            creditAmount += s.finalAmount || 0;
+          }
         }
       }
     });
@@ -365,7 +409,7 @@ export async function GET(request: NextRequest) {
         hasPrev: page > 1,
       },
       summary: {
-        totalCount,
+        totalCount: activeCount,
         totalRevenue,
         totalDiscount,
         cashAmount,

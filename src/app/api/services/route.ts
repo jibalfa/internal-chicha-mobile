@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getWIBDateString } from "@/lib/wibTime";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const session = await getSession();
@@ -169,43 +172,60 @@ export async function POST(request: NextRequest) {
     const techFee = Math.round(netPool * (pct / 100));
     const storeProfit = fee - partCost - techFee;
 
-    // Generate unique service number: SRV-YYYYMMDD-XXXX
-    const now = new Date();
-    const datePrefix = `SRV-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
+    // Generate unique service number in WIB: SRV-YYYYMMDD-XXXX (collision-safe after deletes & concurrent writes)
+    const datePrefix = `SRV-${getWIBDateString().replace(/-/g, "")}`;
 
-    const countToday = await (prisma as any).serviceRecord.count({
-      where: {
-        serviceNumber: { startsWith: datePrefix },
-      },
-    });
+    let newService: any = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const latestToday = await (prisma as any).serviceRecord.findFirst({
+        where: {
+          serviceNumber: { startsWith: `${datePrefix}-` },
+        },
+        orderBy: { serviceNumber: "desc" },
+        select: { serviceNumber: true },
+      });
 
-    const serviceNumber = `${datePrefix}-${String(countToday + 1).padStart(4, "0")}`;
+      const lastSeq = latestToday?.serviceNumber
+        ? parseInt(latestToday.serviceNumber.split("-").pop() || "0", 10) || 0
+        : 0;
+      const serviceNumber = `${datePrefix}-${String(lastSeq + 1 + attempt).padStart(4, "0")}`;
 
-    const newService = await (prisma as any).serviceRecord.create({
-      data: {
-        serviceNumber,
-        deviceType: deviceType.trim(),
-        issue: issue.trim(),
-        serviceFee: fee,
-        sparepartCost: partCost,
-        technicianPercentage: pct,
-        technicianFee: techFee,
-        storeProfit,
-        technicianId,
-        customerName: customerName ? customerName.trim() : null,
-        customerPhone: customerPhone ? customerPhone.trim() : null,
-        status: status || "COMPLETED",
-        paymentStatus: paymentStatus || "PAID",
-        paymentMethod: paymentMethod || "CASH",
-        notes: notes ? notes.trim() : null,
-        cashierId: session.userId,
-        completedAt: status === "COMPLETED" ? new Date() : null,
-      },
-      include: {
-        technician: true,
-        cashier: { select: { id: true, name: true } },
-      },
-    });
+      try {
+        newService = await (prisma as any).serviceRecord.create({
+          data: {
+            serviceNumber,
+            deviceType: deviceType.trim(),
+            issue: issue.trim(),
+            serviceFee: fee,
+            sparepartCost: partCost,
+            technicianPercentage: pct,
+            technicianFee: techFee,
+            storeProfit,
+            technicianId,
+            customerName: customerName ? customerName.trim() : null,
+            customerPhone: customerPhone ? customerPhone.trim() : null,
+            status: status || "COMPLETED",
+            paymentStatus: paymentStatus || "PAID",
+            paymentMethod: paymentMethod || "CASH",
+            notes: notes ? notes.trim() : null,
+            cashierId: session.userId,
+            completedAt: (status || "COMPLETED") === "COMPLETED" ? new Date() : null,
+          },
+          include: {
+            technician: {
+              select: { id: true, name: true, phone: true, defaultPercentage: true },
+            },
+            cashier: { select: { id: true, name: true, username: true } },
+          },
+        });
+        break;
+      } catch (err: any) {
+        if (err?.code === "P2002" && attempt < 4) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     const responseData = isOwner
       ? newService

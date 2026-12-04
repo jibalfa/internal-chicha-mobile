@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 import {
   Wrench,
   Plus,
@@ -147,10 +149,20 @@ export default function ServicesClient({
   userRole,
   userName,
 }: ServicesClientProps) {
+  const router = useRouter();
   const isOwner = userRole === "OWNER";
   const [services, setServices] = useState<ServiceRecordItem[]>(initialServices);
   const [technicians, setTechnicians] = useState<TechnicianOption[]>(initialTechs);
   const [loading, setLoading] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setServices(initialServices);
+  }, [initialServices]);
+
+  useEffect(() => {
+    setTechnicians(initialTechs);
+  }, [initialTechs]);
 
   // Filters
   const [search, setSearch] = useState("");
@@ -241,20 +253,45 @@ export default function ServicesClient({
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [selectedReceiptService, setSelectedReceiptService] = useState<ServiceRecordItem | null>(null);
 
-  // Fetch updated data from API
-  const fetchServices = async () => {
-    setLoading(true);
+  // Fetch updated data from API (anti-cache + live sync)
+  const fetchServices = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
-      const res = await fetch("/api/services");
+      const res = await fetch(`/api/services?_t=${Date.now()}`, {
+        cache: "no-store",
+      });
       const data = await res.json();
-      if (res.ok) {
+      if (res.ok && Array.isArray(data)) {
         setServices(data);
       }
     } catch (err) {
       console.error(err);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
+  }, []);
+
+  // Selalu sinkronkan data terbaru saat halaman dibuka dan secara otomatis (live refresh / auto-sync)
+  useEffect(() => {
+    fetchServices({ silent: true });
+  }, [fetchServices]);
+
+  useLiveSync(
+    () => {
+      fetchServices({ silent: true });
+    },
+    {
+      intervalMs: 15000,
+      paused: isModalOpen || isReceiptModalOpen,
+      scopes: ["services", "technicians", "all"],
+    }
+  );
+
+  const showNotice = (msg: string) => {
+    setSyncNotice(msg);
+    setTimeout(() => {
+      setSyncNotice((prev) => (prev === msg ? null : prev));
+    }, 4500);
   };
 
   const handleOpenAdd = () => {
@@ -267,7 +304,7 @@ export default function ServicesClient({
 
     const defaultTech = technicians.length > 0 ? technicians[0] : null;
     setFormTechnicianId(defaultTech ? defaultTech.id : "");
-    setFormTechnicianPercentage(isOwner && defaultTech ? (defaultTech.defaultPercentage || 50) : 50);
+    setFormTechnicianPercentage(isOwner && defaultTech ? (defaultTech.defaultPercentage ?? 50) : 50);
 
     setFormCustomerName("");
     setFormCustomerPhone("");
@@ -304,7 +341,7 @@ export default function ServicesClient({
     if (isOwner) {
       const tech = technicians.find((t) => t.id === techId);
       if (tech) {
-        setFormTechnicianPercentage(tech.defaultPercentage || 50);
+        setFormTechnicianPercentage(tech.defaultPercentage ?? 50);
       }
     }
   };
@@ -373,8 +410,25 @@ export default function ServicesClient({
         throw new Error(data.error || "Gagal menyimpan data servis");
       }
 
+      // Langsung perbarui state lokal secara instan agar terasa live tanpa jeda
+      if (modalMode === "ADD") {
+        setServices((prev) => [data, ...prev.filter((item) => item.id !== data.id)]);
+        // Pastikan filter tanggal "Hari Ini" ikut terbarui jika tab terbuka melewati tengah malam
+        if (datePreset === "today") {
+          const todayNow = getWIBTodayStr();
+          setStartDate(todayNow);
+          setEndDate(todayNow);
+        }
+        showNotice(`Servis #${data.serviceNumber} berhasil dicatat dan langsung tersinkron!`);
+      } else {
+        setServices((prev) => prev.map((item) => (item.id === data.id ? data : item)));
+        showNotice(`Servis #${data.serviceNumber} berhasil diperbarui!`);
+      }
+
       setIsModalOpen(false);
-      await fetchServices();
+      await fetchServices({ silent: true });
+      router.refresh();
+      notifyDataChanged("services");
     } catch (err: any) {
       setFormError(err.message || "Terjadi kesalahan saat menyimpan data servis");
     } finally {
@@ -397,7 +451,11 @@ export default function ServicesClient({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal mengubah status servis");
-      await fetchServices();
+      setServices((prev) => prev.map((item) => (item.id === data.id ? data : item)));
+      showNotice(`Status servis #${srv.serviceNumber} diperbarui.`);
+      await fetchServices({ silent: true });
+      router.refresh();
+      notifyDataChanged("services");
     } catch (err: any) {
       alert(err.message || "Gagal mengubah status");
     }
@@ -423,7 +481,11 @@ export default function ServicesClient({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal membatalkan servis");
-      await fetchServices();
+      setServices((prev) => prev.map((item) => (item.id === data.id ? data : item)));
+      showNotice(`Servis #${srv.serviceNumber} dibatalkan.`);
+      await fetchServices({ silent: true });
+      router.refresh();
+      notifyDataChanged("services");
     } catch (err: any) {
       alert(err.message || "Gagal membatalkan servis");
     }
@@ -441,7 +503,11 @@ export default function ServicesClient({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal mengaktifkan kembali servis");
-      await fetchServices();
+      setServices((prev) => prev.map((item) => (item.id === data.id ? data : item)));
+      showNotice(`Servis #${srv.serviceNumber} dipulihkan.`);
+      await fetchServices({ silent: true });
+      router.refresh();
+      notifyDataChanged("services");
     } catch (err: any) {
       alert(err.message || "Gagal mengaktifkan kembali servis");
     }
@@ -456,7 +522,11 @@ export default function ServicesClient({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Gagal menghapus data servis");
-      await fetchServices();
+      setServices((prev) => prev.filter((item) => item.id !== srv.id));
+      showNotice(`Servis #${srv.serviceNumber} dihapus.`);
+      await fetchServices({ silent: true });
+      router.refresh();
+      notifyDataChanged("services");
     } catch (err: any) {
       alert(err.message || "Gagal menghapus data servis");
     }
@@ -481,7 +551,12 @@ export default function ServicesClient({
 
     let matchDate = true;
     if (startDate || endDate) {
-      const sDateStr = getRecordWIBDateStr(s.createdAt);
+      // Gunakan tanggal selesai (completedAt) untuk servis COMPLETED+PAID agar sinkron 100% dengan Dashboard & Rekap Harian
+      const effectiveIso =
+        s.status === "COMPLETED" && s.paymentStatus === "PAID" && s.completedAt
+          ? s.completedAt
+          : s.createdAt;
+      const sDateStr = getRecordWIBDateStr(effectiveIso);
       if (startDate && sDateStr < startDate) {
         matchDate = false;
       }
@@ -521,7 +596,7 @@ export default function ServicesClient({
 
         <div className="flex items-center gap-3">
           <button
-            onClick={fetchServices}
+            onClick={() => fetchServices()}
             disabled={loading}
             className="p-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white transition-all active:scale-95"
             title="Muat Ulang"
@@ -537,6 +612,23 @@ export default function ServicesClient({
           </button>
         </div>
       </div>
+
+      {/* Live Sync Feedback Notice */}
+      {syncNotice && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between gap-2 shadow-sm">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{syncNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="text-emerald-600 hover:text-emerald-800"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Aggregate Metric Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -893,6 +985,7 @@ export default function ServicesClient({
               <tbody className="divide-y divide-slate-100">
                 {filteredServices.map((srv, idx) => {
                   const sDate = new Date(srv.createdAt).toLocaleDateString("id-ID", {
+                    timeZone: "Asia/Jakarta",
                     day: "2-digit",
                     month: "short",
                     year: "numeric",
@@ -1413,7 +1506,9 @@ export default function ServicesClient({
                 <div className="flex justify-between">
                   <span>Tanggal:</span>
                   <span>
-                    {new Date(selectedReceiptService.createdAt).toLocaleDateString("id-ID")}
+                    {new Date(selectedReceiptService.createdAt).toLocaleDateString("id-ID", {
+                      timeZone: "Asia/Jakarta",
+                    })}
                   </span>
                 </div>
                 <div className="flex justify-between">

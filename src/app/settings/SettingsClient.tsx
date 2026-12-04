@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import {
   Store,
   MapPin,
@@ -21,6 +22,7 @@ import {
   buildSaleReceiptBuffer,
   PrintSaleData,
 } from "@/lib/bluetoothPrinter";
+import { notifyDataChanged } from "@/lib/liveSync";
 
 interface StoreSettingData {
   id: string;
@@ -39,7 +41,29 @@ interface SettingsClientProps {
 }
 
 export function SettingsClient({ initialSetting }: SettingsClientProps) {
+  const router = useRouter();
   const [form, setForm] = useState<StoreSettingData>(initialSetting);
+  const [previewTimeStr, setPreviewTimeStr] = useState<string>("--/--/---- --:-- WIB");
+
+  useEffect(() => {
+    setForm(initialSetting);
+  }, [initialSetting]);
+
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date();
+      const d = now.toLocaleDateString("id-ID", { timeZone: "Asia/Jakarta" });
+      const t = now.toLocaleTimeString("id-ID", {
+        timeZone: "Asia/Jakarta",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      setPreviewTimeStr(`${d} ${t} WIB`);
+    };
+    updateClock();
+    const timer = setInterval(updateClock, 30000);
+    return () => clearInterval(timer);
+  }, []);
   const [loading, setLoading] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -78,6 +102,9 @@ export function SettingsClient({ initialSetting }: SettingsClientProps) {
         localStorage.setItem("chicha_print_copies", String(data.setting.printCopies));
         localStorage.setItem("chicha_paper_width", data.setting.paperWidth);
       }
+
+      router.refresh();
+      notifyDataChanged("settings");
 
       setTimeout(() => setSuccessMessage(null), 5000);
     } catch (err: any) {
@@ -409,7 +436,7 @@ export function SettingsClient({ initialSetting }: SettingsClientProps) {
               </div>
               <div className="flex justify-between">
                 <span>Waktu:</span>
-                <span>{new Date().toLocaleDateString("id-ID")} {new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</span>
+                <span>{previewTimeStr}</span>
               </div>
               <div className="flex justify-between">
                 <span>Kasir:</span>

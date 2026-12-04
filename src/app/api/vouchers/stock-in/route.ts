@@ -10,11 +10,14 @@ const voucherStockInSchema = z.object({
   notes: z.string().optional(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function POST(request: NextRequest) {
   const session = await getSession();
   if (!session || (session.role !== "OWNER" && session.role !== "CASHIER")) {
     return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
   }
+  const isOwner = session.role === "OWNER";
 
   try {
     const body = await request.json();
@@ -38,7 +41,7 @@ export async function POST(request: NextRequest) {
       const newStock = previousStock + quantity;
 
       const updateData: any = { stock: newStock };
-      if (costPrice !== undefined && costPrice > 0) {
+      if (isOwner && costPrice !== undefined && costPrice > 0) {
         updateData.costPrice = costPrice;
       }
 
@@ -56,9 +59,22 @@ export async function POST(request: NextRequest) {
           newStock,
           notes: notes?.trim() || "Penerimaan stok masuk voucher fisik",
         },
+        include: {
+          voucher: {
+            select: {
+              id: true,
+              operator: true,
+              nominal: true,
+              sellingPrice: true,
+            },
+          },
+        },
       });
 
-      return { voucher: updatedVoucher, movement };
+      return {
+        voucher: isOwner ? updatedVoucher : { ...updatedVoucher, costPrice: 0 },
+        movement,
+      };
     });
 
     return NextResponse.json({ success: true, ...result }, { status: 201 });

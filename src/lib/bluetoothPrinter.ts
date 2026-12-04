@@ -115,6 +115,7 @@ export interface PrintSaleData {
   customerName?: string;
   paymentMethod: string;
   paymentStatus?: string;
+  paidMethod?: string | null;
   dueDate?: string | Date | null;
   totalAmount: number;
   discount: number;
@@ -173,11 +174,13 @@ export function buildSaleReceiptBuffer(
   }
 
   const dateStr = new Date(data.createdAt).toLocaleDateString("id-ID", {
+    timeZone: "Asia/Jakarta",
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
   });
   const timeStr = new Date(data.createdAt).toLocaleTimeString("id-ID", {
+    timeZone: "Asia/Jakarta",
     hour: "2-digit",
     minute: "2-digit",
   });

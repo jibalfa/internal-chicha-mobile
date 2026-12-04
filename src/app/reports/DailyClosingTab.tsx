@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useLiveSync } from "@/lib/liveSync";
+import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
 import {
   Printer,
   Download,
@@ -108,43 +110,51 @@ export default function DailyClosingTab() {
   const [error, setError] = useState<string | null>(null);
   const [exportLoading, setExportLoading] = useState<boolean>(false);
 
-  const fetchDailyClosing = async (dateStr: string) => {
-    setLoading(true);
+  const fetchDailyClosing = useCallback(async (dateStr: string, opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/reports/daily-closing?date=${encodeURIComponent(dateStr)}`);
+      const res = await fetch(
+        `/api/reports/daily-closing?date=${encodeURIComponent(dateStr)}&_t=${Date.now()}`,
+        { cache: "no-store" }
+      );
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Gagal memuat rekap harian");
       }
       setData(json.data);
     } catch (err: any) {
-      setError(err.message || "Terjadi kesalahan saat memuat data");
+      if (!opts?.silent) {
+        setError(err.message || "Terjadi kesalahan saat memuat data");
+      }
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchDailyClosing(selectedDate);
-  }, [selectedDate]);
+  }, [selectedDate, fetchDailyClosing]);
+
+  // Auto-sync live refresh ketika ada input transaksi baru di tab lain atau perangkat lain
+  useLiveSync(
+    () => {
+      fetchDailyClosing(selectedDate, { silent: true });
+    },
+    { intervalMs: 20000 }
+  );
 
   const handleShortcutDate = (offsetDays: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() + offsetDays);
-    const formatter = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Jakarta",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-    setSelectedDate(formatter.format(d));
+    setSelectedDate(shiftWIBDateString(getWIBDateString(), offsetDays));
   };
 
   const handleDownloadExcel = async () => {
     setExportLoading(true);
     try {
-      const res = await fetch(`/api/reports/daily-closing/export?date=${encodeURIComponent(selectedDate)}`);
+      const res = await fetch(
+        `/api/reports/daily-closing/export?date=${encodeURIComponent(selectedDate)}&_t=${Date.now()}`,
+        { cache: "no-store" }
+      );
       if (!res.ok) throw new Error("Gagal mengunduh file Excel");
 
       const blob = await res.blob();
@@ -252,14 +262,17 @@ export default function DailyClosingTab() {
           {/* Header Title Banner */}
           <div className="border-b-2 border-blue-900 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h2 className="text-xl sm:text-2xl font-black text-blue-950 uppercase tracking-tight flex items-center gap-2">
+              <h2 className="text-xl sm:text-2xl font-black text-blue-950 uppercase tracking-tight flex items-center gap-2 flex-wrap">
                 <span>CHICHA MOBILE</span>
                 <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-300">
                   REKAP HARIAN RESMI
                 </span>
+                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                  Hanya Transaksi Lunas (Terbayar)
+                </span>
               </h2>
               <p className="text-xs text-slate-500 font-medium mt-0.5">
-                Laporan Penjualan, Komisi Teknisi, Pengeluaran & Estimasi Kas Laci (WIB)
+                Laporan Penjualan Terbayar, Komisi Teknisi, Pengeluaran & Estimasi Kas Laci (WIB) — Nota / piutang belum lunas tidak dimasukkan.
               </p>
             </div>
             <div className="text-right">

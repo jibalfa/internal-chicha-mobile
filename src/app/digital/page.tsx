@@ -7,6 +7,8 @@ import { prisma } from "@/lib/prisma";
 
 const DEFAULT_TYPES = ["TOP-UP", "PULSA", "TAGIHAN"];
 
+export const dynamic = "force-dynamic";
+
 export default async function DigitalPage() {
   const session = await getSession();
 

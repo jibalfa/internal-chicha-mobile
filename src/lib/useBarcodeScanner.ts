@@ -34,14 +34,9 @@ export function useBarcodeScanner({
           target.tagName === "TEXTAREA" ||
           target.isContentEditable);
 
-      // If user is typing in a textarea or non-search text input, ignore
+      // Ignore keystrokes inside input/textarea/contentEditable; dedicated search input handles Enter itself
       if (isInput) {
-        const inputElement = target as HTMLInputElement;
-        const isBarcodeSearchInput = inputElement.getAttribute("data-barcode-target") === "true";
-        if (!isBarcodeSearchInput) {
-          // Allow normal typing without capturing
-          return;
-        }
+        return;
       }
 
       const now = Date.now();

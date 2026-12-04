@@ -4,9 +4,11 @@ import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 
+export const dynamic = "force-dynamic";
+
 const createUserSchema = z.object({
-  name: z.string().min(2, "Nama minimal 2 karakter"),
-  username: z.string().min(3, "Username minimal 3 karakter").toLowerCase(),
+  name: z.string().trim().min(2, "Nama minimal 2 karakter"),
+  username: z.string().trim().min(3, "Username minimal 3 karakter").toLowerCase(),
   password: z.string().min(6, "Password minimal 6 karakter"),
   role: z.enum(["OWNER", "CASHIER"]),
   phone: z.string().optional(),
@@ -69,7 +71,7 @@ export async function POST(request: NextRequest) {
         username,
         password: hashedPassword,
         role,
-        phone: phone || null,
+        phone: phone?.trim() || null,
         isActive: true,
       },
       select: {
@@ -79,6 +81,7 @@ export async function POST(request: NextRequest) {
         role: true,
         phone: true,
         isActive: true,
+        createdAt: true,
       },
     });
 

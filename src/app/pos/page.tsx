@@ -7,6 +7,8 @@ import { prisma } from "@/lib/prisma";
 import { getStoreSettings } from "@/lib/storeSettings";
 import { sortVouchers } from "@/lib/voucher-sort";
 
+export const dynamic = "force-dynamic";
+
 export default async function PosPage() {
   const session = await getSession();
 
@@ -31,11 +33,19 @@ export default async function PosPage() {
     }),
   ]);
 
+  const isOwner = session.role === "OWNER";
+  const sanitizedProducts = isOwner
+    ? products
+    : products.map((p) => ({ ...p, costPrice: 0 }));
+  const sanitizedVouchers = isOwner
+    ? vouchers
+    : vouchers.map((v) => ({ ...v, costPrice: 0 }));
+
   return (
     <AppShell user={session}>
       <PosClient
-        initialProducts={JSON.parse(JSON.stringify(products))}
-        initialVouchers={JSON.parse(JSON.stringify(sortVouchers(vouchers)))}
+        initialProducts={JSON.parse(JSON.stringify(sanitizedProducts))}
+        initialVouchers={JSON.parse(JSON.stringify(sortVouchers(sanitizedVouchers)))}
         initialCustomers={JSON.parse(JSON.stringify(customers))}
         cashierName={session.name}
         userRole={session.role}

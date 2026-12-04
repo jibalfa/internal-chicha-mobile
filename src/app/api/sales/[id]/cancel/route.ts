@@ -3,6 +3,8 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(
   request: NextRequest,
   { params }: { params: { id: string } }
@@ -107,10 +109,18 @@ export async function POST(
       });
     }, { operationName: "Cancel Sale Transaction" });
 
+    const isOwner = session.role === "OWNER";
+    const sanitizedSale = isOwner
+      ? result
+      : {
+          ...result,
+          items: result.items.map((it) => ({ ...it, costPrice: 0, profit: 0 })),
+        };
+
     return NextResponse.json({
       success: true,
       message: `Transaksi #${result.invoiceNumber} berhasil dibatalkan dan stok telah dikembalikan ke inventaris`,
-      sale: result,
+      sale: sanitizedSale,
     });
   } catch (error: any) {
     console.error("POST Cancel Sale Error:", error);

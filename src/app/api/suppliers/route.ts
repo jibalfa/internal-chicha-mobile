@@ -10,6 +10,8 @@ const supplierSchema = z.object({
   contactPerson: z.string().optional(),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   try {
     const suppliers = await prisma.supplier.findMany({

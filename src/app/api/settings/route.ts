@@ -14,6 +14,8 @@ const storeSettingSchema = z.object({
   autoPrint: z.boolean().default(false),
 });
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   try {
     const setting = await getStoreSettings();

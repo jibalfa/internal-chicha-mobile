@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useLiveSync } from "@/lib/liveSync";
 import {
   TrendingUp,
   BarChart3,
@@ -26,10 +27,12 @@ export default function AnalyticsClient() {
   const [data, setData] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const fetchAnalytics = async (selectedDays: number) => {
-    setLoading(true);
+  const fetchAnalytics = useCallback(async (selectedDays: number, opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     try {
-      const res = await fetch(`/api/analytics?days=${selectedDays}`);
+      const res = await fetch(`/api/analytics?days=${selectedDays}&_t=${Date.now()}`, {
+        cache: "no-store",
+      });
       const json = await res.json();
       if (res.ok) {
         setData(json);
@@ -37,13 +40,15 @@ export default function AnalyticsClient() {
     } catch (e) {
       console.error(e);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchAnalytics(days);
-  }, [days]);
+  }, [days, fetchAnalytics]);
+
+  useLiveSync(() => fetchAnalytics(days, { silent: true }), { intervalMs: 30000 });
 
   return (
     <div className="space-y-6">
@@ -192,62 +197,68 @@ export default function AnalyticsClient() {
               </p>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-              {data.channelComparison?.map((c: any, i: number) => {
-                const isTopProfit = i === 0;
-                return (
-                  <div
-                    key={c.channel}
-                    className={`rounded-2xl p-5 border transition-all ${
-                      isTopProfit
-                        ? "bg-indigo-50/40 border-indigo-200 ring-2 ring-indigo-400/20"
-                        : "bg-slate-50/70 border-slate-200"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900 text-sm">{c.channel}</span>
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800">
-                        Margin: {c.margin}%
-                      </span>
-                    </div>
-
-                    <div className="mt-4 space-y-2 text-xs">
-                      <div className="flex justify-between text-slate-600">
-                        <span>Total Omzet:</span>
-                        <span className="font-bold text-slate-900">{formatRupiah(c.revenue)}</span>
-                      </div>
-                      <div className="flex justify-between text-slate-600">
-                        <span>Total Modal HPP:</span>
-                        <span className="font-semibold text-slate-700">{formatRupiah(c.cost)}</span>
-                      </div>
-                      <div className="flex justify-between text-slate-600">
-                        <span>Laba Bersih Channel:</span>
-                        <span className="font-extrabold text-emerald-600">+{formatRupiah(c.profit)}</span>
-                      </div>
-                      <div className="flex justify-between text-slate-600">
-                        <span>Volume Penjualan:</span>
-                        <span className="font-semibold text-slate-800">
-                          {c.volume} {c.unit}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+              {(() => {
+                const maxProfit = Math.max(
+                  ...(data.channelComparison?.map((ch: any) => ch.profit || 0) || [0]),
+                  0
+                );
+                return data.channelComparison?.map((c: any) => {
+                  const isTopProfit = maxProfit > 0 && c.profit === maxProfit;
+                  return (
+                    <div
+                      key={c.channel}
+                      className={`rounded-2xl p-5 border transition-all ${
+                        isTopProfit
+                          ? "bg-indigo-50/40 border-indigo-200 ring-2 ring-indigo-400/20"
+                          : "bg-slate-50/70 border-slate-200"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-extrabold text-slate-900 text-sm">{c.channel}</span>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800">
+                          Margin: {c.margin}%
                         </span>
                       </div>
-                    </div>
 
-                    {/* Profit Contribution Bar */}
-                    <div className="mt-4 pt-3 border-t border-slate-200/80">
-                      <div className="flex justify-between text-[11px] font-bold mb-1">
-                        <span className="text-slate-500">Pangsa Laba Toko:</span>
-                        <span className="text-indigo-600">{c.profitShare}%</span>
+                      <div className="mt-4 space-y-2 text-xs">
+                        <div className="flex justify-between text-slate-600">
+                          <span>Total Omzet:</span>
+                          <span className="font-bold text-slate-900">{formatRupiah(c.revenue)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Total Modal HPP:</span>
+                          <span className="font-semibold text-slate-700">{formatRupiah(c.cost)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Laba Bersih Channel:</span>
+                          <span className="font-extrabold text-emerald-600">+{formatRupiah(c.profit)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Volume Penjualan:</span>
+                          <span className="font-semibold text-slate-800">
+                            {c.volume} {c.unit}
+                          </span>
+                        </div>
                       </div>
-                      <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                        <div
-                          style={{ width: `${Math.min(100, Math.max(5, c.profitShare))}%` }}
-                          className="h-full bg-gradient-to-r from-indigo-600 to-indigo-400 rounded-full"
-                        />
+
+                      {/* Profit Contribution Bar */}
+                      <div className="mt-4 pt-3 border-t border-slate-200/80">
+                        <div className="flex justify-between text-[11px] font-bold mb-1">
+                          <span className="text-slate-500">Pangsa Laba Toko:</span>
+                          <span className="text-indigo-600">{c.profitShare}%</span>
+                        </div>
+                        <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                          <div
+                            style={{ width: `${Math.min(100, Math.max(5, c.profitShare))}%` }}
+                            className="h-full bg-gradient-to-r from-indigo-600 to-indigo-400 rounded-full"
+                          />
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                });
+              })()}
             </div>
           </div>
 
@@ -275,18 +286,18 @@ export default function AnalyticsClient() {
             </div>
 
             {/* Visual Bar Chart */}
-            <div className="grid grid-cols-7 sm:grid-cols-14 gap-2 pt-6 items-end h-56 overflow-x-auto">
+            <div className="flex items-end gap-2 pt-6 h-60 overflow-x-auto pb-1">
               {data.trendData?.map((item: any, i: number) => {
                 const maxVal = Math.max(...data.trendData.map((t: any) => t.revenue), 100000);
-                const revHeight = Math.max(8, Math.round((item.revenue / maxVal) * 100));
-                const profHeight = Math.max(6, Math.round((item.profit / maxVal) * 100));
+                const revHeight = item.revenue > 0 ? Math.max(8, Math.round((item.revenue / maxVal) * 100)) : 4;
+                const profHeight = item.profit > 0 ? Math.max(6, Math.round((item.profit / maxVal) * 100)) : 3;
 
                 return (
-                  <div key={i} className="flex flex-col items-center gap-1.5 h-full justify-end group min-w-[32px]">
+                  <div key={i} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group min-w-[44px]">
                     <div className="text-[9px] font-bold text-slate-700 opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap">
                       {formatRupiah(item.revenue)}
                     </div>
-                    <div className="flex items-end gap-1 w-full justify-center">
+                    <div className="flex items-end gap-1 w-full justify-center h-40">
                       <div
                         style={{ height: `${revHeight}%` }}
                         className="w-3 bg-indigo-600 rounded-t-md transition-all group-hover:bg-indigo-500"
