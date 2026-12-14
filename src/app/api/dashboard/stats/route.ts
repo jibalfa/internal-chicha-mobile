@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getWIBTodayRange, getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
 import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+import { classifySaleItem } from "@/lib/itemClassification";
 
 export const dynamic = "force-dynamic";
 
@@ -40,7 +41,12 @@ export async function GET() {
         ],
       },
       include: {
-        items: true,
+        items: {
+          include: {
+            product: { include: { category: true } },
+            voucher: true,
+          },
+        },
         customer: { select: { name: true, phone: true } },
       },
     });
@@ -75,18 +81,24 @@ export async function GET() {
       const isSettledToday = s.paidAt && s.paidAt >= todayStart && s.paidAt <= todayEnd;
       const allocatedItems = allocateSaleItemsNetRevenue<any>(s);
 
-      // Omzet & Profit dihitung secara akurat setelah diskon proporsional per item
+      // Omzet & Profit dihitung secara akurat setelah diskon proporsional per item + klasifikasi Aqua/Tisu -> Voucher
       if (isCreatedToday) {
         createdSalesCountToday += 1;
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") {
-            todayPosRevenue += item.netSubtotal;
-            todayPosProfit += item.netProfit;
-            todayProductSoldQty += item.quantity;
-          } else if (item.itemType === "VOUCHER") {
+          const group = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (group === "VOUCHER_AQUA_TISU") {
             todayVoucherRevenue += item.netSubtotal;
             todayVoucherProfit += item.netProfit;
             todayVoucherSoldQty += item.quantity;
+          } else {
+            todayPosRevenue += item.netSubtotal;
+            todayPosProfit += item.netProfit;
+            todayProductSoldQty += item.quantity;
           }
         }
       }
@@ -94,10 +106,16 @@ export async function GET() {
       // Arus Kas Fisik & Non-Tunai (setelah diskon)
       if (s.paymentMethod === "CASH" && isCreatedToday) {
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") {
-            todayCashPos += item.netSubtotal;
-          } else if (item.itemType === "VOUCHER") {
+          const group = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (group === "VOUCHER_AQUA_TISU") {
             todayCashVoucher += item.netSubtotal;
+          } else {
+            todayCashPos += item.netSubtotal;
           }
         }
       } else if (s.paymentMethod === "CREDIT") {
@@ -134,10 +152,16 @@ export async function GET() {
         }
       } else if (isCreatedToday && (s.paymentMethod === "QRIS" || s.paymentMethod === "TRANSFER")) {
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") {
-            todayNonCashPos += item.netSubtotal;
-          } else if (item.itemType === "VOUCHER") {
+          const group = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (group === "VOUCHER_AQUA_TISU") {
             todayNonCashVoucher += item.netSubtotal;
+          } else {
+            todayNonCashPos += item.netSubtotal;
           }
         }
       }

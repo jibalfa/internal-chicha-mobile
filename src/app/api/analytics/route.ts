@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getWIBTodayRange, getWIBDayRange, getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
 import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+import { classifySaleItem } from "@/lib/itemClassification";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest) {
       include: {
         items: {
           include: {
-            product: true,
+            product: { include: { category: true } },
             voucher: true,
           },
         },
@@ -58,7 +59,41 @@ export async function GET(request: NextRequest) {
     for (const s of sales) {
       const allocatedItems = allocateSaleItemsNetRevenue(s);
       for (const item of allocatedItems) {
-        if (item.itemType === "PRODUCT") {
+        const group = classifySaleItem({
+          itemType: item.itemType,
+          itemName: item.itemName,
+          productType: item.product?.type,
+          categoryName: item.product?.category?.name,
+        });
+        if (group === "VOUCHER_AQUA_TISU") {
+          voucherRevenue += item.netSubtotal;
+          voucherCost += item.costPrice * item.quantity;
+          voucherProfit += item.netProfit;
+          voucherQty += item.quantity;
+
+          const op = item.voucher?.operator || "Aqua / Tisu";
+          if (!operatorShareMap[op]) {
+            operatorShareMap[op] = { operator: op, qty: 0, revenue: 0, profit: 0 };
+          }
+          operatorShareMap[op].qty += item.quantity;
+          operatorShareMap[op].revenue += item.netSubtotal;
+          operatorShareMap[op].profit += item.netProfit;
+
+          const vKey = item.voucherId || item.productId || item.itemName;
+          if (!topVoucherMap[vKey]) {
+            topVoucherMap[vKey] = {
+              id: vKey,
+              name: item.itemName,
+              operator: op,
+              qty: 0,
+              revenue: 0,
+              profit: 0,
+            };
+          }
+          topVoucherMap[vKey].qty += item.quantity;
+          topVoucherMap[vKey].revenue += item.netSubtotal;
+          topVoucherMap[vKey].profit += item.netProfit;
+        } else {
           posRevenue += item.netSubtotal;
           posCost += item.costPrice * item.quantity;
           posProfit += item.netProfit;
@@ -77,34 +112,6 @@ export async function GET(request: NextRequest) {
           topProductMap[pKey].qty += item.quantity;
           topProductMap[pKey].revenue += item.netSubtotal;
           topProductMap[pKey].profit += item.netProfit;
-        } else if (item.itemType === "VOUCHER") {
-          voucherRevenue += item.netSubtotal;
-          voucherCost += item.costPrice * item.quantity;
-          voucherProfit += item.netProfit;
-          voucherQty += item.quantity;
-
-          const op = item.voucher?.operator || "Lainnya";
-          if (!operatorShareMap[op]) {
-            operatorShareMap[op] = { operator: op, qty: 0, revenue: 0, profit: 0 };
-          }
-          operatorShareMap[op].qty += item.quantity;
-          operatorShareMap[op].revenue += item.netSubtotal;
-          operatorShareMap[op].profit += item.netProfit;
-
-          const vKey = item.voucherId || item.itemName;
-          if (!topVoucherMap[vKey]) {
-            topVoucherMap[vKey] = {
-              id: vKey,
-              name: item.itemName,
-              operator: op,
-              qty: 0,
-              revenue: 0,
-              profit: 0,
-            };
-          }
-          topVoucherMap[vKey].qty += item.quantity;
-          topVoucherMap[vKey].revenue += item.netSubtotal;
-          topVoucherMap[vKey].profit += item.netProfit;
         }
       }
     }

@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { calculateDigitalProfit } from "@/lib/calculations";
-import { createWIBDateTime } from "@/lib/wibTime";
+import {
+  createWIBDateTime,
+  getWIBDateString,
+  getWIBMonthStartDateString,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 import { z } from "zod";
 
 const updateDigitalTransactionSchema = z.object({
@@ -56,6 +62,25 @@ export async function PUT(
       return NextResponse.json({ error: "Transaksi tidak ditemukan" }, { status: 404 });
     }
 
+    if (
+      session.role !== "OWNER" &&
+      getWIBDateString(existing.createdAt) < getWIBMonthStartDateString()
+    ) {
+      return NextResponse.json(
+        { error: "Kasir hanya dapat mengoreksi transaksi digital pada bulan berjalan (mulai tanggal 01)." },
+        { status: 403 }
+      );
+    }
+
+    let validatedDateStr: string | null = null;
+    if (date && date.trim()) {
+      const dateCheck = validateTransactionDateWIB(date, session.role, "Tanggal transaksi digital");
+      if (!dateCheck.ok) {
+        return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+      }
+      validatedDateStr = dateCheck.dateStr;
+    }
+
     let targetProductId = existing.digitalProductId;
     if (category) {
       const cleanCat = category.trim().toUpperCase();
@@ -96,9 +121,23 @@ export async function PUT(
     // Determine updated date / createdAt
     // Transaksi yang dikoreksi WAJIB tetap berada pada tanggal transaksi tersebut, bukan tanggal saat melakukan koreksi.
     let newCreatedAt = existing.createdAt;
-    if (date) {
-      newCreatedAt = createWIBDateTime(date, time);
+    if (validatedDateStr) {
+      newCreatedAt = createWIBDateTime(validatedDateStr, time);
     }
+
+    const baseNotes = notes !== undefined ? notes.trim() || null : existing.notes;
+    const isBackdatedChange =
+      validatedDateStr &&
+      validatedDateStr !== getWIBDateString(existing.createdAt) &&
+      validatedDateStr < getWIBDateString();
+    const finalNotes = isBackdatedChange
+      ? appendBackdateNote(
+          baseNotes,
+          validatedDateStr!,
+          session.name || session.username || "Kasir",
+          "Edit Tanggal"
+        )
+      : baseNotes;
 
     const updated = await prisma.digitalTransaction.update({
       where: { id: params.id },
@@ -110,7 +149,7 @@ export async function PUT(
         paymentMethod: paymentMethod !== undefined ? paymentMethod : (existing as any).paymentMethod,
         status: newStatus,
         destinationNumber: destinationNumber !== undefined ? (destinationNumber.trim() || "-") : existing.destinationNumber,
-        notes: notes !== undefined ? (notes.trim() || null) : existing.notes,
+        notes: finalNotes,
         createdAt: newCreatedAt,
       } as any,
       include: {
@@ -145,6 +184,16 @@ export async function DELETE(
 
     if (!existing) {
       return NextResponse.json({ error: "Transaksi tidak ditemukan" }, { status: 404 });
+    }
+
+    if (
+      session.role !== "OWNER" &&
+      getWIBDateString(existing.createdAt) < getWIBMonthStartDateString()
+    ) {
+      return NextResponse.json(
+        { error: "Kasir hanya dapat membatalkan transaksi digital pada bulan berjalan (mulai tanggal 01)." },
+        { status: 403 }
+      );
     }
 
     await prisma.digitalTransaction.delete({

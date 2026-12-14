@@ -35,9 +35,15 @@ import {
   Plus,
   Minus,
   Trash2,
+  Clock,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
-import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
+import {
+  getWIBDateString,
+  getWIBTimeString,
+  getWIBMonthStartDateString,
+  shiftWIBDateString,
+} from "@/lib/wibTime";
 import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 import {
   printerManager,
@@ -179,6 +185,7 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
   const [isSettleModalOpen, setIsSettleModalOpen] = useState<boolean>(false);
   const [selectedSettleTrx, setSelectedSettleTrx] = useState<TransactionRecord | null>(null);
   const [settlePaidMethod, setSettlePaidMethod] = useState<"CASH" | "TRANSFER" | "QRIS">("CASH");
+  const [settlePaidDate, setSettlePaidDate] = useState<string>(() => getWIBDateString());
   const [settleNotes, setSettleNotes] = useState<string>("");
   const [settleLoading, setSettleLoading] = useState<boolean>(false);
 
@@ -202,6 +209,9 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
   const [editCustomerName, setEditCustomerName] = useState<string>("");
   const [editCustomerPhone, setEditCustomerPhone] = useState<string>("");
   const [editNotes, setEditNotes] = useState<string>("");
+  const [editTransactionDate, setEditTransactionDate] = useState<string>("");
+  const [editTransactionTime, setEditTransactionTime] = useState<string>("");
+  const [editPaidDate, setEditPaidDate] = useState<string>("");
   const [editLoading, setEditLoading] = useState<boolean>(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -444,6 +454,7 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
   const openSettleModal = (trx: TransactionRecord) => {
     setSelectedSettleTrx(trx);
     setSettlePaidMethod("CASH");
+    setSettlePaidDate(getWIBDateString());
     setSettleNotes("");
     setIsSettleModalOpen(true);
   };
@@ -465,6 +476,7 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
           amount: remaining,
           paidMethod: settlePaidMethod,
           notes: settleNotes,
+          paidDate: settlePaidDate,
         }),
       });
 
@@ -534,6 +546,9 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
     setEditCustomerName(trx.customerName || "");
     setEditCustomerPhone(trx.customerPhone || "");
     setEditNotes(trx.notes || "");
+    setEditTransactionDate(getWIBDateString(trx.createdAt));
+    setEditTransactionTime(getWIBTimeString(trx.createdAt).slice(0, 5));
+    setEditPaidDate(trx.paidAt ? getWIBDateString(trx.paidAt) : "");
     setEditError(null);
 
     const items: EditItemState[] = (trx.rawItems || []).map((it) => ({
@@ -665,6 +680,9 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
         customerName: editCustomerName.trim() || null,
         customerPhone: editCustomerPhone.trim() || null,
         notes: editNotes.trim() || null,
+        transactionDate: editTransactionDate || null,
+        transactionTime: editTransactionTime || null,
+        paidDate: editPaidDate || null,
       };
 
       const res = await fetch(`/api/sales/${selectedEditTrx.id}`, {
@@ -1889,6 +1907,34 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Tanggal Pelunasan (Masa Lampau / Hari Ini)
+                </label>
+                <input
+                  type="date"
+                  value={settlePaidDate}
+                  min={
+                    user.role === "OWNER"
+                      ? getWIBDateString(selectedSettleTrx.createdAt)
+                      : getWIBMonthStartDateString() > getWIBDateString(selectedSettleTrx.createdAt)
+                      ? getWIBMonthStartDateString()
+                      : getWIBDateString(selectedSettleTrx.createdAt)
+                  }
+                  max={getWIBDateString()}
+                  onChange={(e) => {
+                    if (e.target.value) setSettlePaidDate(e.target.value);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-semibold border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500"
+                />
+                {settlePaidDate < getWIBDateString() && (
+                  <p className="text-[11px] text-amber-700 mt-1 flex items-center gap-1">
+                    <Clock className="w-3 h-3 shrink-0" />
+                    <span>Pelunasan dicatat mundur pada tanggal {settlePaidDate}.</span>
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Catatan Pelunasan (Opsional)
                 </label>
                 <input
@@ -2212,7 +2258,57 @@ export function TransactionsClient({ user, storeSetting }: TransactionsClientPro
                 </div>
               </div>
 
-              {/* Bagian 4: Pelanggan & Catatan */}
+              {/* Bagian 4: Tanggal, Pelanggan & Catatan */}
+              <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-2.5 text-xs">
+                <label className="flex items-center gap-1.5 font-bold text-slate-700 uppercase tracking-wider text-[11px]">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Tanggal & Jam Transaksi (WIB)</span>
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Tanggal Nota</label>
+                    <input
+                      type="date"
+                      value={editTransactionDate}
+                      min={user.role === "OWNER" ? undefined : getWIBMonthStartDateString()}
+                      max={getWIBDateString()}
+                      onChange={(e) => {
+                        if (e.target.value) setEditTransactionDate(e.target.value);
+                      }}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Jam (WIB)</label>
+                    <input
+                      type="time"
+                      value={editTransactionTime}
+                      onChange={(e) => setEditTransactionTime(e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  {editPaymentMethod === "CREDIT" && (
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Tanggal Lunas (Opsional)</label>
+                      <input
+                        type="date"
+                        value={editPaidDate}
+                        min={
+                          user.role === "OWNER"
+                            ? editTransactionDate || undefined
+                            : editTransactionDate && editTransactionDate > getWIBMonthStartDateString()
+                            ? editTransactionDate
+                            : getWIBMonthStartDateString()
+                        }
+                        max={getWIBDateString()}
+                        onChange={(e) => setEditPaidDate(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">

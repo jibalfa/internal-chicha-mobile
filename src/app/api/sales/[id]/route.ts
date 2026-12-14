@@ -2,6 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
+import {
+  getWIBDateString,
+  getWIBTimeString,
+  getWIBMonthStartDateString,
+  createWIBDateTime,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 import { z } from "zod";
 
 const editSaleItemSchema = z.object({
@@ -22,6 +30,9 @@ const editSaleSchema = z.object({
   notes: z.string().optional().nullable(),
   customerName: z.string().optional().nullable(),
   customerPhone: z.string().optional().nullable(),
+  transactionDate: z.string().optional().nullable(),
+  transactionTime: z.string().optional().nullable(),
+  paidDate: z.string().optional().nullable(),
 });
 
 export const dynamic = "force-dynamic";
@@ -102,7 +113,28 @@ export async function PUT(
       notes,
       customerName,
       customerPhone,
+      transactionDate,
+      transactionTime,
+      paidDate,
     } = parsed.data;
+
+    let validatedTrxDate: string | null = null;
+    if (transactionDate && transactionDate.trim()) {
+      const check = validateTransactionDateWIB(transactionDate, session.role, "Tanggal transaksi");
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status });
+      }
+      validatedTrxDate = check.dateStr;
+    }
+
+    let validatedPaidDate: string | null = null;
+    if (paidDate && paidDate.trim()) {
+      const check = validateTransactionDateWIB(paidDate, session.role, "Tanggal lunas");
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status });
+      }
+      validatedPaidDate = check.dateStr;
+    }
 
     const result = await withDbRetry(async () => {
       return await prisma.$transaction(async (tx) => {
@@ -114,6 +146,16 @@ export async function PUT(
 
         if (!currentSale) {
           throw new Error("Data transaksi tidak ditemukan");
+        }
+
+        if (
+          session.role !== "OWNER" &&
+          getWIBDateString(currentSale.createdAt) < getWIBMonthStartDateString()
+        ) {
+          throw Object.assign(
+            new Error("Kasir hanya dapat mengedit transaksi pada bulan berjalan (mulai tanggal 01)."),
+            { statusCode: 403 }
+          );
         }
 
         if (currentSale.paymentStatus === "CANCELLED") {
@@ -359,7 +401,53 @@ export async function PUT(
           resolvedPaidAt = currentSale.paidAt || new Date();
         }
 
-        // 6. Update data transaksi
+        // 6. Resolusi tanggal transaksi & pelunasan (masa lampau)
+        const originalDateStr = getWIBDateString(currentSale.createdAt);
+        const originalTimeStr = getWIBTimeString(currentSale.createdAt);
+        const nextDateStr = validatedTrxDate || originalDateStr;
+        const nextTimeStr =
+          transactionTime && /^\d{2}:\d{2}(:\d{2})?$/.test(transactionTime.trim())
+            ? transactionTime.trim().length === 5
+              ? `${transactionTime.trim()}:00`
+              : transactionTime.trim()
+            : originalTimeStr;
+
+        const hasDateOrTimeOverride = Boolean(validatedTrxDate || transactionTime?.trim());
+        const resolvedCreatedAt = hasDateOrTimeOverride
+          ? createWIBDateTime(nextDateStr, nextTimeStr)
+          : currentSale.createdAt;
+
+        if (paymentStatus === "PAID" || paymentStatus === "PARTIAL") {
+          if (validatedPaidDate) {
+            if (validatedPaidDate < nextDateStr) {
+              throw new Error(
+                `Tanggal pelunasan (${validatedPaidDate}) tidak boleh lebih awal dari tanggal transaksi (${nextDateStr}).`
+              );
+            }
+            const paidTimeStr = currentSale.paidAt
+              ? getWIBTimeString(currentSale.paidAt)
+              : getWIBTimeString();
+            resolvedPaidAt = createWIBDateTime(validatedPaidDate, paidTimeStr);
+          } else if (hasDateOrTimeOverride && paymentMethod !== "CREDIT") {
+            resolvedPaidAt = resolvedCreatedAt;
+          } else if (hasDateOrTimeOverride && paymentStatus === "PAID" && !currentSale.paidAt) {
+            resolvedPaidAt = resolvedCreatedAt;
+          }
+        }
+
+        const baseNotes = notes !== undefined ? notes?.trim() || null : currentSale.notes;
+        const isDateBackdated =
+          nextDateStr !== originalDateStr && nextDateStr < getWIBDateString();
+        const finalNotes = isDateBackdated
+          ? appendBackdateNote(
+              baseNotes,
+              nextDateStr,
+              session.name || session.username || "Kasir",
+              "Edit Tanggal"
+            )
+          : baseNotes;
+
+        // 7. Update data transaksi
         const updatedSale = await tx.sale.update({
           where: { id: params.id },
           data: {
@@ -372,7 +460,8 @@ export async function PUT(
             paymentStatus,
             paidMethod: resolvedPaidMethod,
             paidAt: resolvedPaidAt,
-            notes: notes !== undefined ? notes?.trim() || null : currentSale.notes,
+            createdAt: resolvedCreatedAt,
+            notes: finalNotes,
             customerName: resolvedCustomerName,
             customerPhone: customerPhone !== undefined ? customerPhone?.trim() || null : currentSale.customerPhone,
           },
@@ -404,7 +493,7 @@ export async function PUT(
     console.error("PUT Sale Error:", error);
     return NextResponse.json(
       { error: error.message || "Gagal memperbarui transaksi" },
-      { status: 400 }
+      { status: error.statusCode || 400 }
     );
   }
 }
@@ -435,6 +524,16 @@ export async function DELETE(
 
         if (!sale) {
           throw new Error("Data transaksi tidak ditemukan");
+        }
+
+        if (
+          session.role !== "OWNER" &&
+          getWIBDateString(sale.createdAt) < getWIBMonthStartDateString()
+        ) {
+          throw Object.assign(
+            new Error("Kasir hanya dapat membatalkan transaksi pada bulan berjalan (mulai tanggal 01)."),
+            { statusCode: 403 }
+          );
         }
 
         if (sale.paymentStatus === "CANCELLED") {
@@ -519,7 +618,7 @@ export async function DELETE(
     console.error("DELETE / Cancel Sale Error:", error);
     return NextResponse.json(
       { error: error.message || "Gagal membatalkan transaksi" },
-      { status: 400 }
+      { status: error.statusCode || 400 }
     );
   }
 }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
+import { getWIBDateString, getWIBMonthStartDateString } from "@/lib/wibTime";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,16 @@ export async function POST(
 
         if (!sale) {
           throw new Error("Data transaksi tidak ditemukan");
+        }
+
+        if (
+          session.role !== "OWNER" &&
+          getWIBDateString(sale.createdAt) < getWIBMonthStartDateString()
+        ) {
+          throw Object.assign(
+            new Error("Kasir hanya dapat membatalkan transaksi pada bulan berjalan (mulai tanggal 01)."),
+            { statusCode: 403 }
+          );
         }
 
         if (sale.paymentStatus === "CANCELLED") {
@@ -126,7 +137,7 @@ export async function POST(
     console.error("POST Cancel Sale Error:", error);
     return NextResponse.json(
       { error: error.message || "Gagal membatalkan transaksi" },
-      { status: 400 }
+      { status: error.statusCode || 400 }
     );
   }
 }

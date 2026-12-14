@@ -2,7 +2,11 @@
 
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
+import {
+  getWIBDateString,
+  getWIBMonthStartDateString,
+  shiftWIBDateString,
+} from "@/lib/wibTime";
 import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 import {
   SmartphoneNfc,
@@ -795,6 +799,8 @@ export default function DigitalClient({
             <input
               type="date"
               value={selectedRecordDate}
+              min={userRole === "OWNER" ? undefined : getWIBMonthStartDateString()}
+              max={getTodayString()}
               onChange={(e) => {
                 setSelectedRecordDate(e.target.value);
                 setViewMode("DATE");
@@ -1579,6 +1585,8 @@ export default function DigitalClient({
                     type="date"
                     required
                     value={correctionForm.date}
+                    min={userRole === "OWNER" ? undefined : getWIBMonthStartDateString()}
+                    max={getTodayString()}
                     onChange={(e) => setCorrectionForm({ ...correctionForm, date: e.target.value })}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:bg-white focus:ring-2 focus:ring-indigo-500"
                   />

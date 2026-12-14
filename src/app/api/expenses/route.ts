@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
-import { createWIBDateTime, getWIBPeriodRange } from "@/lib/wibTime";
+import {
+  createWIBDateTime,
+  getWIBPeriodRange,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 
 export const dynamic = "force-dynamic";
 
@@ -111,13 +116,23 @@ export async function POST(request: NextRequest) {
 
     const { date, category, description, amount, notes } = parsed.data;
 
+    const dateCheck = validateTransactionDateWIB(date, session.role, "Tanggal pengeluaran");
+    if (!dateCheck.ok) {
+      return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+    }
+
+    const resolvedDate = dateCheck.isBackdated ? createWIBDateTime(dateCheck.dateStr) : new Date();
+    const finalNotes = dateCheck.isBackdated
+      ? appendBackdateNote(notes?.trim() || null, dateCheck.dateStr, session.name || session.username || "Kasir")
+      : notes?.trim() || null;
+
     const expense = await prisma.expense.create({
       data: {
-        date: date ? createWIBDateTime(date) : new Date(),
+        date: resolvedDate,
         category,
         description: description.trim(),
         amount,
-        notes: notes?.trim() || null,
+        notes: finalNotes,
         createdById: session.userId,
       },
       include: {

@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getWIBDateString } from "@/lib/wibTime";
+import {
+  getWIBDateString,
+  getWIBTimeString,
+  createWIBDateTime,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 
 export const dynamic = "force-dynamic";
 
@@ -113,6 +119,8 @@ export async function POST(request: NextRequest) {
       paymentStatus = "PAID",
       paymentMethod = "CASH",
       notes,
+      serviceDate,
+      completedDate,
     } = body;
 
     if (!deviceType || !deviceType.trim()) {
@@ -144,6 +152,46 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const svcDateCheck = validateTransactionDateWIB(serviceDate, session.role, "Tanggal servis masuk");
+    if (!svcDateCheck.ok) {
+      return NextResponse.json({ error: svcDateCheck.error }, { status: svcDateCheck.status });
+    }
+
+    const finalStatus = status || "COMPLETED";
+    let completedCheck: { ok: true; dateStr: string; isBackdated: boolean } | null = null;
+    if (finalStatus === "COMPLETED") {
+      const targetCompletedRaw = completedDate && String(completedDate).trim() ? completedDate : svcDateCheck.dateStr;
+      const check = validateTransactionDateWIB(targetCompletedRaw, session.role, "Tanggal servis selesai");
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status });
+      }
+      if (check.dateStr < svcDateCheck.dateStr) {
+        return NextResponse.json(
+          { error: `Tanggal selesai/bayar (${check.dateStr}) tidak boleh lebih awal dari tanggal masuk servis (${svcDateCheck.dateStr}).` },
+          { status: 400 }
+        );
+      }
+      completedCheck = check;
+    }
+
+    const timeNowWIB = getWIBTimeString();
+    const resolvedCreatedAt = svcDateCheck.isBackdated
+      ? createWIBDateTime(svcDateCheck.dateStr, timeNowWIB)
+      : new Date();
+    const resolvedCompletedAt =
+      finalStatus === "COMPLETED" && completedCheck
+        ? completedCheck.isBackdated
+          ? createWIBDateTime(completedCheck.dateStr, timeNowWIB)
+          : new Date()
+        : null;
+
+    const actorName = session.name || session.username || "Kasir";
+    let finalNotes: string | null = notes ? notes.trim() : null;
+    if (completedCheck?.isBackdated || svcDateCheck.isBackdated) {
+      const stampDate = completedCheck?.isBackdated ? completedCheck.dateStr : svcDateCheck.dateStr;
+      finalNotes = appendBackdateNote(finalNotes, stampDate, actorName);
+    }
+
     const partCost = Math.max(0, parseFloat(sparepartCost) || 0);
 
     // Get technician default percentage if not specified
@@ -173,7 +221,7 @@ export async function POST(request: NextRequest) {
     const storeProfit = fee - partCost - techFee;
 
     // Generate unique service number in WIB: SRV-YYYYMMDD-XXXX (collision-safe after deletes & concurrent writes)
-    const datePrefix = `SRV-${getWIBDateString().replace(/-/g, "")}`;
+    const datePrefix = `SRV-${svcDateCheck.dateStr.replace(/-/g, "")}`;
 
     let newService: any = null;
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -204,12 +252,13 @@ export async function POST(request: NextRequest) {
             technicianId,
             customerName: customerName ? customerName.trim() : null,
             customerPhone: customerPhone ? customerPhone.trim() : null,
-            status: status || "COMPLETED",
+            status: finalStatus,
             paymentStatus: paymentStatus || "PAID",
             paymentMethod: paymentMethod || "CASH",
-            notes: notes ? notes.trim() : null,
+            notes: finalNotes,
             cashierId: session.userId,
-            completedAt: (status || "COMPLETED") === "COMPLETED" ? new Date() : null,
+            createdAt: resolvedCreatedAt,
+            completedAt: resolvedCompletedAt,
           },
           include: {
             technician: {

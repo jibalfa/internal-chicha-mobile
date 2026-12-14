@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Ticket,
@@ -24,7 +25,11 @@ import {
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
 import { sortVouchers } from "@/lib/voucher-sort";
-import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
+import {
+  getWIBDateString,
+  getWIBMonthStartDateString,
+  shiftWIBDateString,
+} from "@/lib/wibTime";
 import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
 interface Voucher {
@@ -58,12 +63,19 @@ interface VoucherMovement {
 
 interface TodaySaleItem {
   id: string;
+  itemType?: string;
   itemName: string;
   quantity: number;
   unitPrice: number;
   subtotal: number;
   voucherId: string | null;
   voucher?: Voucher | null;
+  product?: {
+    id: string;
+    name: string;
+    type?: string;
+    category?: { name: string } | null;
+  } | null;
   sale?: {
     id: string;
     invoiceNumber: string;
@@ -640,6 +652,7 @@ export default function VoucherClient({
 
   const getOperatorBadgeClass = (op: string) => {
     const o = op.toLowerCase();
+    if (o.includes("aqua") || o.includes("tisu") || o.includes("mineral")) return "bg-sky-50 text-sky-700 border-sky-200";
     if (o.includes("telkomsel")) return "bg-red-50 text-red-600 border-red-200";
     if (o.includes("indosat")) return "bg-amber-50 text-amber-700 border-amber-200";
     if (o.includes("xl")) return "bg-blue-50 text-blue-600 border-blue-200";
@@ -949,6 +962,8 @@ export default function VoucherClient({
                 <input
                   type="date"
                   value={selectedRecordDate}
+                  min={userRole === "OWNER" ? undefined : getWIBMonthStartDateString()}
+                  max={getTodayString()}
                   onChange={(e) => setSelectedRecordDate(e.target.value)}
                   className="bg-transparent border-none text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
                 />
@@ -1130,7 +1145,7 @@ export default function VoucherClient({
                   </span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  Rekapitulasi total voucher fisik yang telah tercatat terjual pada tanggal ini ({todaySales.length} transaksi). Anda dapat mengoreksi jumlah terjual atau membatalkan rekapan jika terdapat kesalahan input.
+                  Rekapitulasi total voucher fisik &amp; produk kelompok voucher (Aqua/Tisu) yang terjual pada tanggal ini ({todaySales.length} transaksi).
                 </p>
               </div>
 
@@ -1197,9 +1212,13 @@ export default function VoucherClient({
                           </td>
                           <td className="py-4 px-4 font-bold text-slate-900">
                             <div>{item.itemName}</div>
-                            {item.voucher && (
+                            {item.voucher ? (
                               <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-md text-[10px] font-bold border ${getOperatorBadgeClass(item.voucher.operator)}`}>
                                 {item.voucher.operator}
+                              </span>
+                            ) : (
+                              <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md text-[10px] font-bold border bg-sky-50 text-sky-700 border-sky-200">
+                                Aqua / Tisu
                               </span>
                             )}
                           </td>
@@ -1229,24 +1248,33 @@ export default function VoucherClient({
                             {item.sale?.cashier?.name || "Kasir"}
                           </td>
                           <td className="py-4 px-4 text-right whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                onClick={() => openCorrectionModal(item)}
-                                title="Koreksi kuantitas terjual"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 rounded-xl text-xs font-bold transition-all active:scale-95"
+                            {item.itemType === "PRODUCT" && !item.voucherId ? (
+                              <Link
+                                href="/transactions"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200/70 rounded-xl text-xs font-bold transition-all"
                               >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Koreksi</span>
-                              </button>
-                              <button
-                                onClick={() => setSaleItemToDelete(item)}
-                                title="Batalkan / Hapus rekapan ini (kembalikan stok)"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/70 rounded-xl text-xs font-bold transition-all active:scale-95"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Batal</span>
-                              </button>
-                            </div>
+                                Kelola di Riwayat
+                              </Link>
+                            ) : (
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  onClick={() => openCorrectionModal(item)}
+                                  title="Koreksi kuantitas terjual"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 rounded-xl text-xs font-bold transition-all active:scale-95"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Koreksi</span>
+                                </button>
+                                <button
+                                  onClick={() => setSaleItemToDelete(item)}
+                                  title="Batalkan / Hapus rekapan ini (kembalikan stok)"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/70 rounded-xl text-xs font-bold transition-all active:scale-95"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Batal</span>
+                                </button>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1806,56 +1834,65 @@ export default function VoucherClient({
 
                           {/* Aksi Koreksi & Batal */}
                           <td className="py-3.5 px-3 text-right whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openCorrectionModal({
-                                    id: item.id,
-                                    itemName: item.itemName,
-                                    quantity: item.quantity,
-                                    unitPrice: item.unitPrice,
-                                    subtotal: item.subtotal,
-                                    voucherId: item.voucherId || null,
-                                    sale: {
-                                      id: item.saleId,
-                                      invoiceNumber: item.invoiceNumber,
-                                      createdAt: item.createdAt,
-                                      paymentMethod: item.paymentMethod,
-                                    },
-                                  })
-                                }
-                                title="Koreksi kuantitas transaksi ini"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 rounded-lg text-xs font-bold transition-all active:scale-95"
+                            {item.itemType === "PRODUCT" && !item.voucherId ? (
+                              <Link
+                                href="/transactions"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200/70 rounded-lg text-xs font-bold transition-all"
                               >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span className="hidden xl:inline">Koreksi</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSaleItemToDelete({
-                                    id: item.id,
-                                    itemName: item.itemName,
-                                    quantity: item.quantity,
-                                    unitPrice: item.unitPrice,
-                                    subtotal: item.subtotal,
-                                    voucherId: null,
-                                    sale: {
-                                      id: item.saleId,
-                                      invoiceNumber: item.invoiceNumber,
-                                      createdAt: item.createdAt,
-                                      paymentMethod: item.paymentMethod,
-                                    },
-                                  })
-                                }
-                                title="Batalkan transaksi ini & kembalikan stok"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/70 rounded-lg text-xs font-bold transition-all active:scale-95"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span className="hidden xl:inline">Batal</span>
-                              </button>
-                            </div>
+                                Kelola di Riwayat
+                              </Link>
+                            ) : (
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openCorrectionModal({
+                                      id: item.id,
+                                      itemName: item.itemName,
+                                      quantity: item.quantity,
+                                      unitPrice: item.unitPrice,
+                                      subtotal: item.subtotal,
+                                      voucherId: item.voucherId || null,
+                                      sale: {
+                                        id: item.saleId,
+                                        invoiceNumber: item.invoiceNumber,
+                                        createdAt: item.createdAt,
+                                        paymentMethod: item.paymentMethod,
+                                      },
+                                    })
+                                  }
+                                  title="Koreksi kuantitas transaksi ini"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 rounded-lg text-xs font-bold transition-all active:scale-95"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span className="hidden xl:inline">Koreksi</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSaleItemToDelete({
+                                      id: item.id,
+                                      itemName: item.itemName,
+                                      quantity: item.quantity,
+                                      unitPrice: item.unitPrice,
+                                      subtotal: item.subtotal,
+                                      voucherId: null,
+                                      sale: {
+                                        id: item.saleId,
+                                        invoiceNumber: item.invoiceNumber,
+                                        createdAt: item.createdAt,
+                                        paymentMethod: item.paymentMethod,
+                                      },
+                                    })
+                                  }
+                                  title="Batalkan transaksi ini & kembalikan stok"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/70 rounded-lg text-xs font-bold transition-all active:scale-95"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span className="hidden xl:inline">Batal</span>
+                                </button>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -2182,6 +2219,8 @@ export default function VoucherClient({
                   type="date"
                   required
                   value={correctedDate}
+                  min={userRole === "OWNER" ? undefined : getWIBMonthStartDateString()}
+                  max={getTodayString()}
                   onChange={(e) => setCorrectedDate(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500"
                 />

@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getWIBPeriodRange } from "@/lib/wibTime";
 import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+import { classifySaleItem } from "@/lib/itemClassification";
 
 export const dynamic = "force-dynamic";
 
@@ -51,7 +52,7 @@ export async function GET(request: NextRequest) {
       include: {
         items: {
           include: {
-            product: true,
+            product: { include: { category: true } },
             voucher: true,
           },
         },
@@ -103,7 +104,13 @@ export async function GET(request: NextRequest) {
       // Omzet & Profit dihitung setelah distribusi diskon proporsional per item
       if (isCreatedInPeriod) {
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") {
+          const itemBucket = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (itemBucket === "AKSESORIS") {
             posRevenue += item.netSubtotal;
             posCost += item.costPrice * item.quantity;
             posProfit += item.netProfit;
@@ -122,13 +129,13 @@ export async function GET(request: NextRequest) {
             topProductsMap[pKey].qty += item.quantity;
             topProductsMap[pKey].revenue += item.netSubtotal;
             topProductsMap[pKey].profit += item.netProfit;
-          } else if (item.itemType === "VOUCHER") {
+          } else {
             voucherRevenue += item.netSubtotal;
             voucherCost += item.costPrice * item.quantity;
             voucherProfit += item.netProfit;
             voucherSoldPcs += item.quantity;
 
-            const op = item.voucher?.operator || "Lainnya";
+            const op = item.voucher?.operator || (item.itemType === "PRODUCT" ? "Aqua / Tisu" : "Lainnya");
             if (!operatorVoucherMap[op]) {
               operatorVoucherMap[op] = { operator: op, qty: 0, revenue: 0, profit: 0 };
             }
@@ -136,7 +143,7 @@ export async function GET(request: NextRequest) {
             operatorVoucherMap[op].revenue += item.netSubtotal;
             operatorVoucherMap[op].profit += item.netProfit;
 
-            const vKey = item.voucherId || item.itemName;
+            const vKey = item.voucherId || item.productId || item.itemName;
             if (!topVouchersMap[vKey]) {
               topVouchersMap[vKey] = {
                 id: vKey,
@@ -156,10 +163,16 @@ export async function GET(request: NextRequest) {
       // Arus Kas Fisik & Non-Tunai (setelah diskon)
       if (sale.paymentMethod === "CASH" && isCreatedInPeriod) {
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") {
-            cashPos += item.netSubtotal;
-          } else if (item.itemType === "VOUCHER") {
+          const itemBucket = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (itemBucket === "VOUCHER_AQUA_TISU") {
             cashVoucher += item.netSubtotal;
+          } else {
+            cashPos += item.netSubtotal;
           }
         }
       } else if (sale.paymentMethod === "CREDIT") {
@@ -194,10 +207,16 @@ export async function GET(request: NextRequest) {
         }
       } else if (isCreatedInPeriod && (sale.paymentMethod === "QRIS" || sale.paymentMethod === "TRANSFER")) {
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") {
-            nonCashPos += item.netSubtotal;
-          } else if (item.itemType === "VOUCHER") {
+          const itemBucket = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (itemBucket === "VOUCHER_AQUA_TISU") {
             nonCashVoucher += item.netSubtotal;
+          } else {
+            nonCashPos += item.netSubtotal;
           }
         }
       }

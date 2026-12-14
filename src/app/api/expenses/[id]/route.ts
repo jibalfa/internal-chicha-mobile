@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
-import { createWIBDateTime, getWIBDateString } from "@/lib/wibTime";
+import {
+  createWIBDateTime,
+  getWIBDateString,
+  getWIBMonthStartDateString,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 
 export const dynamic = "force-dynamic";
 
@@ -29,8 +35,8 @@ function canModifyExpense(
   if (session.role === "OWNER") return true;
   if (session.role !== "CASHIER") return false;
   const isOwnerRecord = expense.createdById === session.userId;
-  const isTodayWIB = getWIBDateString(expense.date) === getWIBDateString();
-  return isOwnerRecord && isTodayWIB;
+  const isCurrentMonthWIB = getWIBDateString(expense.date) >= getWIBMonthStartDateString();
+  return isOwnerRecord && isCurrentMonthWIB;
 }
 
 export async function PUT(
@@ -50,7 +56,7 @@ export async function PUT(
 
     if (!canModifyExpense(session, existing)) {
       return NextResponse.json(
-        { error: "Kasir hanya dapat mengubah pengeluaran yang dicatat sendiri pada hari ini. Hubungi Owner untuk perubahan tanggal lampau." },
+        { error: "Kasir hanya dapat mengubah pengeluaran yang dicatat sendiri pada bulan berjalan (mulai tanggal 01). Hubungi Owner untuk perubahan bulan sebelumnya." },
         { status: 403 }
       );
     }
@@ -62,8 +68,22 @@ export async function PUT(
     }
 
     const updateData: any = { ...parsed.data };
-    if (updateData.date) {
-      updateData.date = createWIBDateTime(updateData.date);
+    if (parsed.data.date && parsed.data.date.trim()) {
+      const dateCheck = validateTransactionDateWIB(parsed.data.date, session.role, "Tanggal pengeluaran");
+      if (!dateCheck.ok) {
+        return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+      }
+      updateData.date = createWIBDateTime(dateCheck.dateStr);
+      if (dateCheck.isBackdated && dateCheck.dateStr !== getWIBDateString(existing.date)) {
+        const baseNotes =
+          typeof updateData.notes === "string" ? updateData.notes.trim() || null : existing.notes;
+        updateData.notes = appendBackdateNote(
+          baseNotes,
+          dateCheck.dateStr,
+          session.name || session.username || "Kasir",
+          "Edit Tanggal"
+        );
+      }
     }
     if (typeof updateData.description === "string") {
       updateData.description = updateData.description.trim();
@@ -104,7 +124,7 @@ export async function DELETE(
 
     if (!canModifyExpense(session, existing)) {
       return NextResponse.json(
-        { error: "Kasir hanya dapat menghapus pengeluaran yang dicatat sendiri pada hari ini. Hubungi Owner untuk menghapus riwayat lampau." },
+        { error: "Kasir hanya dapat menghapus pengeluaran yang dicatat sendiri pada bulan berjalan (mulai tanggal 01). Hubungi Owner untuk menghapus riwayat bulan sebelumnya." },
         { status: 403 }
       );
     }

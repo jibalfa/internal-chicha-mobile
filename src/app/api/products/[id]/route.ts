@@ -13,7 +13,7 @@ const updateProductSchema = z.object({
   sellingPrice: z.number().min(0).optional(),
   minStock: z.number().int().min(0).optional(),
   supplierId: z.string().optional().nullable(),
-  type: z.enum(["ACCESSORY", "GENERAL"]).optional(),
+  type: z.enum(["ACCESSORY", "GENERAL", "VOUCHER_ITEM"]).optional(),
   isActive: z.boolean().optional(),
 });
 

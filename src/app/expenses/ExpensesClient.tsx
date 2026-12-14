@@ -17,7 +17,7 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
-import { getWIBDateString } from "@/lib/wibTime";
+import { getWIBDateString, getWIBMonthStartDateString } from "@/lib/wibTime";
 import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
 interface ExpenseItem {
@@ -149,7 +149,7 @@ export default function ExpensesClient({
       userRole === "CASHIER" &&
       !!currentUserId &&
       exp.createdBy?.id === currentUserId &&
-      getWIBDateString(new Date(exp.date)) === todayWIB
+      getWIBDateString(new Date(exp.date)) >= getWIBMonthStartDateString()
     );
   };
 
@@ -508,6 +508,8 @@ export default function ExpensesClient({
                   type="date"
                   required
                   value={formData.date}
+                  min={userRole === "OWNER" ? undefined : getWIBMonthStartDateString()}
+                  max={todayWIB}
                   onChange={(e) => setFormData({ ...formData, date: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-rose-500"
                 />

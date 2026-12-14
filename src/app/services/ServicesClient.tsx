@@ -29,6 +29,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
+import { getWIBDateString, getWIBMonthStartDateString, shiftWIBDateString } from "@/lib/wibTime";
 
 interface ServiceRecordItem {
   id: string;
@@ -246,6 +247,8 @@ export default function ServicesClient({
   const [formPaymentStatus, setFormPaymentStatus] = useState<"PAID" | "UNPAID">("PAID");
   const [formPaymentMethod, setFormPaymentMethod] = useState("CASH");
   const [formNotes, setFormNotes] = useState("");
+  const [formServiceDate, setFormServiceDate] = useState<string>(() => getWIBDateString());
+  const [formCompletedDate, setFormCompletedDate] = useState<string>(() => getWIBDateString());
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
 
@@ -312,6 +315,9 @@ export default function ServicesClient({
     setFormPaymentStatus("PAID");
     setFormPaymentMethod("CASH");
     setFormNotes("");
+    const todayWIB = getWIBDateString();
+    setFormServiceDate(todayWIB);
+    setFormCompletedDate(todayWIB);
     setFormError("");
     setIsModalOpen(true);
   };
@@ -331,6 +337,9 @@ export default function ServicesClient({
     setFormPaymentStatus(srv.paymentStatus);
     setFormPaymentMethod(srv.paymentMethod);
     setFormNotes(srv.notes || "");
+    const createdStr = getWIBDateString(srv.createdAt);
+    setFormServiceDate(createdStr);
+    setFormCompletedDate(srv.completedAt ? getWIBDateString(srv.completedAt) : createdStr);
     setFormError("");
     setIsModalOpen(true);
   };
@@ -402,6 +411,8 @@ export default function ServicesClient({
           paymentStatus: formPaymentStatus,
           paymentMethod: formPaymentMethod,
           notes: formNotes.trim() || null,
+          serviceDate: formServiceDate,
+          completedDate: formStatus === "COMPLETED" ? formCompletedDate : null,
         }),
       });
 
@@ -413,13 +424,20 @@ export default function ServicesClient({
       // Langsung perbarui state lokal secara instan agar terasa live tanpa jeda
       if (modalMode === "ADD") {
         setServices((prev) => [data, ...prev.filter((item) => item.id !== data.id)]);
-        // Pastikan filter tanggal "Hari Ini" ikut terbarui jika tab terbuka melewati tengah malam
-        if (datePreset === "today") {
-          const todayNow = getWIBTodayStr();
+        const todayNow = getWIBDateString();
+        const outOfFilter =
+          (startDate && formServiceDate < startDate) || (endDate && formServiceDate > endDate);
+        if (datePreset === "today" && formServiceDate === todayNow) {
           setStartDate(todayNow);
           setEndDate(todayNow);
         }
-        showNotice(`Servis #${data.serviceNumber} berhasil dicatat dan langsung tersinkron!`);
+        if (outOfFilter) {
+          showNotice(
+            `Servis #${data.serviceNumber} berhasil dicatat pada tanggal ${formServiceDate}. Ubah filter tanggal untuk melihatnya di tabel.`
+          );
+        } else {
+          showNotice(`Servis #${data.serviceNumber} berhasil dicatat dan langsung tersinkron!`);
+        }
       } else {
         setServices((prev) => prev.map((item) => (item.id === data.id ? data : item)));
         showNotice(`Servis #${data.serviceNumber} berhasil diperbarui!`);
@@ -1396,6 +1414,108 @@ export default function ServicesClient({
                     </select>
                   </div>
                 </div>
+
+                {/* Tanggal Servis (Dukungan Input Masa Lampau) */}
+                {(() => {
+                  const todayWIB = getWIBDateString();
+                  const monthStartWIB = getWIBMonthStartDateString();
+                  const yesterdayWIB = shiftWIBDateString(todayWIB, -1);
+                  const canYesterday = isOwner || yesterdayWIB >= monthStartWIB;
+                  const isBackdatedSvc = formServiceDate < todayWIB || (formStatus === "COMPLETED" && formCompletedDate < todayWIB);
+                  return (
+                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                          <Calendar className="w-3.5 h-3.5 text-teal-600" />
+                          <span>Tanggal Servis (WIB)</span>
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormServiceDate(todayWIB);
+                              setFormCompletedDate(todayWIB);
+                            }}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                              formServiceDate === todayWIB
+                                ? "bg-teal-600 text-white border-teal-600"
+                                : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                            }`}
+                          >
+                            Hari Ini
+                          </button>
+                          {canYesterday && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormServiceDate(yesterdayWIB);
+                                setFormCompletedDate(yesterdayWIB);
+                              }}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                                formServiceDate === yesterdayWIB
+                                  ? "bg-amber-600 text-white border-amber-600"
+                                  : "bg-white text-slate-600 border-slate-200 hover:bg-amber-50"
+                              }`}
+                            >
+                              Kemarin
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className={`grid grid-cols-1 ${formStatus === "COMPLETED" ? "sm:grid-cols-2" : ""} gap-3`}>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Tanggal Masuk / Terima Servis
+                          </label>
+                          <input
+                            type="date"
+                            value={formServiceDate}
+                            min={isOwner ? undefined : monthStartWIB}
+                            max={todayWIB}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (!v) return;
+                              setFormServiceDate(v);
+                              if (formCompletedDate < v) setFormCompletedDate(v);
+                            }}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 bg-white focus:outline-none focus:border-teal-500"
+                          />
+                        </div>
+                        {formStatus === "COMPLETED" && (
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Tanggal Selesai / Bayar
+                            </label>
+                            <input
+                              type="date"
+                              value={formCompletedDate}
+                              min={
+                                isOwner
+                                  ? formServiceDate || undefined
+                                  : formServiceDate && formServiceDate > monthStartWIB
+                                  ? formServiceDate
+                                  : monthStartWIB
+                              }
+                              max={todayWIB}
+                              onChange={(e) => {
+                                if (e.target.value) setFormCompletedDate(e.target.value);
+                              }}
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 bg-white focus:outline-none focus:border-teal-500"
+                            />
+                          </div>
+                        )}
+                      </div>
+                      {isBackdatedSvc && (
+                        <div className="flex items-start gap-1.5 p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-medium">
+                          <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>
+                            Pencatatan mundur: omzet, komisi teknisi, & rekap kasir akan mengikuti tanggal tersebut.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Catatan Tambahan */}
                 <div>

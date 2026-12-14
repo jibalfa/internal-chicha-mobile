@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getWIBDateString, getWIBTodayRange } from "@/lib/wibTime";
+import {
+  getWIBDateString,
+  getWIBTimeString,
+  getWIBTodayRange,
+  createWIBDateTime,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +17,7 @@ const createDebtSchema = z.object({
   customerName: z.string().min(1, "Nama pelanggan wajib diisi"),
   customerPhone: z.string().optional().nullable(),
   dueDate: z.string().optional().nullable(),
+  debtDate: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
   items: z
     .array(
@@ -22,8 +30,8 @@ const createDebtSchema = z.object({
 });
 
 // Helper to generate Debt Number: BON-YYYYMMDD-XXXX (WIB)
-async function generateDebtNumber(tx: any): Promise<string> {
-  const dateStr = getWIBDateString().replace(/-/g, "");
+async function generateDebtNumber(tx: any, targetDateStr?: string, attemptOffset = 0): Promise<string> {
+  const dateStr = (targetDateStr || getWIBDateString()).replace(/-/g, "");
   const prefix = `BON-${dateStr}`;
 
   const lastDebt = await tx.voucherDebt.findFirst({
@@ -40,7 +48,7 @@ async function generateDebtNumber(tx: any): Promise<string> {
     }
   }
 
-  return `${prefix}-${String(counter).padStart(4, "0")}`;
+  return `${prefix}-${String(counter + attemptOffset).padStart(4, "0")}`;
 }
 
 export async function GET(request: NextRequest) {
@@ -145,9 +153,24 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: parsed.error.errors[0]?.message }, { status: 400 });
     }
 
-    const { customerName, customerPhone, dueDate, notes, items } = parsed.data;
+    const { customerName, customerPhone, dueDate, debtDate, notes, items } = parsed.data;
 
-    const result = await prisma.$transaction(async (tx) => {
+    const dateCheck = validateTransactionDateWIB(debtDate, session.role, "Tanggal bon voucher");
+    if (!dateCheck.ok) {
+      return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+    }
+
+    const recordDate = dateCheck.isBackdated
+      ? createWIBDateTime(dateCheck.dateStr, getWIBTimeString())
+      : new Date();
+    const finalNotes = dateCheck.isBackdated
+      ? appendBackdateNote(notes?.trim() || null, dateCheck.dateStr, session.name || session.username || "Kasir")
+      : notes?.trim() || null;
+
+    let result: any = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        result = await prisma.$transaction(async (tx) => {
       // 1. Fetch and validate voucher stock (agregasi jika voucherId muncul >1 kali)
       const totalVoucherQty = new Map<string, number>();
       for (const item of items) {
@@ -208,7 +231,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const debtNumber = await generateDebtNumber(tx);
+      const debtNumber = await generateDebtNumber(tx, dateCheck.dateStr, attempt);
 
       // 2. Create VoucherDebt
       const debt = await tx.voucherDebt.create({
@@ -217,9 +240,10 @@ export async function POST(request: NextRequest) {
           customerName: customerName.trim(),
           customerPhone: customerPhone?.trim() || null,
           dueDate: dueDate ? new Date(`${dueDate.split("T")[0]}T23:59:59.999+07:00`) : null,
-          notes: notes?.trim() || null,
+          notes: finalNotes,
           totalAmount,
           status: "UNPAID",
+          createdAt: recordDate,
           cashierId: session.userId,
           items: {
             create: debtItemsData,
@@ -244,12 +268,21 @@ export async function POST(request: NextRequest) {
           data: {
             ...m,
             referenceId: debtNumber,
+            createdAt: recordDate,
           },
         });
       }
 
       return debt;
-    });
+        });
+        break;
+      } catch (err: any) {
+        if (err?.code === "P2002" && attempt < 4) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     const isOwner = session.role === "OWNER";
     const sanitizedDebt = isOwner

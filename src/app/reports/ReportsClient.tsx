@@ -62,6 +62,7 @@ export default function ReportsClient() {
   const [isSettleModalOpen, setIsSettleModalOpen] = useState<boolean>(false);
   const [selectedSettleSale, setSelectedSettleSale] = useState<any | null>(null);
   const [settlePaidMethod, setSettlePaidMethod] = useState<"CASH" | "TRANSFER" | "QRIS">("CASH");
+  const [settlePaidDate, setSettlePaidDate] = useState<string>(() => getWIBDateString());
   const [settleNotes, setSettleNotes] = useState<string>("");
   const [settleLoading, setSettleLoading] = useState<boolean>(false);
 
@@ -124,6 +125,7 @@ export default function ReportsClient() {
           amount: remaining,
           paidMethod: settlePaidMethod,
           notes: settleNotes,
+          paidDate: settlePaidDate,
         }),
       });
 
@@ -132,6 +134,7 @@ export default function ReportsClient() {
 
       setIsSettleModalOpen(false);
       setSelectedSettleSale(null);
+      setSettlePaidDate(getWIBDateString());
       setSettleNotes("");
       await Promise.all([
         fetchReceivables(receivablesStatusFilter, receivablesSearch, selectedCustomerFilter, true),
@@ -1967,6 +1970,7 @@ export default function ReportsClient() {
                                     type="button"
                                     onClick={() => {
                                       setSelectedSettleSale(inv);
+                                      setSettlePaidDate(getWIBDateString());
                                       setIsSettleModalOpen(true);
                                     }}
                                     className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm"
@@ -2188,6 +2192,28 @@ export default function ReportsClient() {
                     <span>QRIS</span>
                   </button>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Tanggal Pelunasan (Masa Lampau / Hari Ini)
+                </label>
+                <input
+                  type="date"
+                  value={settlePaidDate}
+                  min={getWIBDateString(selectedSettleSale.createdAt)}
+                  max={getWIBDateString()}
+                  onChange={(e) => {
+                    if (e.target.value) setSettlePaidDate(e.target.value);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-semibold border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500"
+                />
+                {settlePaidDate < getWIBDateString() && (
+                  <p className="text-[11px] text-amber-700 mt-1 flex items-center gap-1">
+                    <Clock className="w-3 h-3 shrink-0" />
+                    <span>Pelunasan dicatat mundur pada tanggal {settlePaidDate}.</span>
+                  </p>
+                )}
               </div>
 
               <div>

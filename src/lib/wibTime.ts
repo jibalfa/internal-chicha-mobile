@@ -164,20 +164,24 @@ function formatDateDisplay(dStr: string): string {
 /**
  * Format string tanggal YYYY-MM-DD saat ini dalam zona waktu WIB (UTC+7)
  */
-export function getWIBDateString(date: Date = new Date()): string {
+export function getWIBDateString(date: Date | string = new Date()): string {
+  const parsed = typeof date === "string" ? new Date(date) : date;
+  const d = isNaN(parsed.getTime()) ? new Date() : parsed;
   const formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Jakarta",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
   });
-  return formatter.format(date); // "YYYY-MM-DD"
+  return formatter.format(d); // "YYYY-MM-DD"
 }
 
 /**
  * Format string jam HH:mm:ss saat ini dalam zona waktu WIB (UTC+7)
  */
-export function getWIBTimeString(date: Date = new Date()): string {
+export function getWIBTimeString(date: Date | string = new Date()): string {
+  const parsed = typeof date === "string" ? new Date(date) : date;
+  const d = isNaN(parsed.getTime()) ? new Date() : parsed;
   const formatter = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Jakarta",
     hour: "2-digit",
@@ -185,7 +189,7 @@ export function getWIBTimeString(date: Date = new Date()): string {
     second: "2-digit",
     hour12: false,
   });
-  return formatter.format(date); // "HH:mm:ss"
+  return formatter.format(d); // "HH:mm:ss"
 }
 
 /**
@@ -245,4 +249,110 @@ export function getWIBDayRange(dateStr: string): { startOfDay: Date; endOfDay: D
     startOfDay: new Date(`${normalized}T00:00:00.000+07:00`),
     endOfDay: new Date(`${normalized}T23:59:59.999+07:00`),
   };
+}
+
+/**
+ * Tanggal awal bulan berjalan (tanggal 1) dalam zona waktu WIB: YYYY-MM-01
+ */
+export function getWIBMonthStartDateString(date: Date | string = new Date()): string {
+  return `${getWIBDateString(date).slice(0, 7)}-01`;
+}
+
+export type TransactionDateValidationResult =
+  | { ok: true; dateStr: string; isBackdated: boolean }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Validasi tanggal transaksi (WIB) untuk mekanisme input masa lampau:
+ * - Tidak boleh melebihi hari ini (WIB) untuk semua role.
+ * - Kasir hanya boleh menginput / mengubah transaksi pada bulan berjalan (tgl 1 s/d hari ini), bukan bulan sebelumnya.
+ * - Owner bebas menginput tanggal lampau kapan saja (selama valid & <= hari ini).
+ */
+export function validateTransactionDateWIB(
+  rawDate: string | null | undefined,
+  role: string,
+  fieldLabel = "Tanggal transaksi"
+): TransactionDateValidationResult {
+  const todayWIB = getWIBDateString();
+  const monthStartWIB = getWIBMonthStartDateString();
+
+  if (!rawDate || !rawDate.trim()) {
+    return { ok: true, dateStr: todayWIB, isBackdated: false };
+  }
+
+  const trimmed = rawDate.trim();
+  const dateStr = trimmed.includes("T") ? trimmed.split("T")[0] : trimmed;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return {
+      ok: false,
+      status: 400,
+      error: `${fieldLabel} tidak valid. Gunakan format YYYY-MM-DD.`,
+    };
+  }
+
+  // Validasi tanggal kalender nyata (misal menolak 2026-02-31)
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  if (
+    isNaN(probe.getTime()) ||
+    probe.getUTCFullYear() !== y ||
+    probe.getUTCMonth() + 1 !== m ||
+    probe.getUTCDate() !== d
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: `${fieldLabel} ("${dateStr}") bukan tanggal kalender yang valid.`,
+    };
+  }
+
+  if (dateStr > todayWIB) {
+    return {
+      ok: false,
+      status: 400,
+      error: `${fieldLabel} tidak boleh melebihi hari ini (${todayWIB} WIB).`,
+    };
+  }
+
+  if (role !== "OWNER" && dateStr < monthStartWIB) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Kasir hanya dapat mencatat atau mengubah transaksi pada bulan berjalan (mulai ${monthStartWIB} s/d hari ini). Untuk tanggal bulan sebelumnya, hubungi Owner.`,
+    };
+  }
+
+  return {
+    ok: true,
+    dateStr,
+    isBackdated: dateStr < todayWIB,
+  };
+}
+
+/**
+ * Menambahkan stempel jejak audit saat transaksi dicatat mundur (backdated)
+ */
+export function appendBackdateNote(
+  existingNotes: string | null | undefined,
+  targetDateStr: string,
+  actorName: string,
+  actionLabel = "Input Mundur"
+): string | null {
+  const cleanExisting = existingNotes?.trim() || "";
+  if (targetDateStr >= getWIBDateString()) {
+    return cleanExisting || null;
+  }
+
+  const nowLabel = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date());
+
+  const stamp = `[${actionLabel}: dicatat ${nowLabel} WIB oleh ${actorName}]`;
+  return cleanExisting ? `${cleanExisting} | ${stamp}` : stamp;
 }

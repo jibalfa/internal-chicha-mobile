@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
 import { getWIBPeriodRange, getWIBTodayRange, getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
+import { classifySaleItem } from "@/lib/itemClassification";
 
 export const dynamic = "force-dynamic";
 
@@ -60,12 +61,8 @@ export async function GET(request: NextRequest) {
     }
 
     const recapData = await withDbRetry(async () => {
-      const saleItems = await prisma.saleItem.findMany({
+      const rawSaleItems = await prisma.saleItem.findMany({
         where: {
-          OR: [
-            { itemType: "VOUCHER" },
-            { voucherId: { not: null } },
-          ],
           quantity: { gt: 0 }, // Hanya ambil kuantitas yang benar-benar terjual > 0
           sale: {
             paymentStatus: { not: "CANCELLED" },
@@ -113,11 +110,31 @@ export async function GET(request: NextRequest) {
               nominal: true,
             },
           },
+          product: {
+            select: {
+              id: true,
+              name: true,
+              brand: true,
+              type: true,
+              category: { select: { id: true, name: true } },
+            },
+          },
         },
         orderBy: {
           sale: { createdAt: "desc" },
         },
       });
+
+      // Sertakan Voucher Fisik + Produk POS bertipe Aqua / Tisu / Air Mineral
+      const saleItems = rawSaleItems.filter(
+        (it: any) =>
+          classifySaleItem({
+            itemType: it.itemType,
+            itemName: it.itemName,
+            productType: it.product?.type,
+            categoryName: it.product?.category?.name,
+          }) === "VOUCHER_AQUA_TISU"
+      );
 
       // Aggregate totals
       let totalSold = 0;
@@ -223,7 +240,7 @@ export async function GET(request: NextRequest) {
         }
 
         const dayEntry = dayMap.get(dateKey)!;
-        const opName = item.voucher?.operator || "Lainnya";
+        const opName = item.voucher?.operator || "Aqua / Tisu";
         if (isCreatedInPeriod) {
           dayEntry.soldCount += qty;
           dayEntry.operators[opName] = (dayEntry.operators[opName] || 0) + qty;
@@ -257,6 +274,7 @@ export async function GET(request: NextRequest) {
         salesList.push({
           id: item.id,
           saleId: saleRec?.id,
+          itemType: item.itemType,
           invoiceNumber: saleRec?.invoiceNumber || "-",
           source: isPOS ? "POS" : "DAILY_RECORD",
           sourceLabel: isPOS ? "Kasir POS" : "Pencatatan Sisa Stok",
@@ -264,14 +282,15 @@ export async function GET(request: NextRequest) {
           paidAt: saleRec?.paidAt,
           effectiveDate: effectiveDate.toISOString(),
           itemName: item.itemName,
-          operator: item.voucher?.operator || "Lainnya",
-          nominal: item.voucher?.nominal || "",
+          operator: item.voucher?.operator || "Aqua / Tisu",
+          nominal: item.voucher?.nominal || (item as any).product?.brand || (item as any).product?.category?.name || "",
           quantity: item.quantity,
           unitPrice: item.unitPrice,
           subtotal: rev,
           profit: isOwner ? (isRealized ? prof : 0) : 0,
           costPrice: isOwner ? item.costPrice : 0,
           voucherId: item.voucherId,
+          productId: item.productId,
           paymentMethod: saleRec?.paymentMethod || "CASH",
           paymentStatus: saleRec?.paymentStatus || "PAID",
           customerName: saleRec?.customerName || null,

@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
-import { getWIBDateString } from "@/lib/wibTime";
+import {
+  getWIBDateString,
+  getWIBTimeString,
+  createWIBDateTime,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -27,11 +33,12 @@ const createSaleSchema = z.object({
   customerName: z.string().optional().nullable(),
   customerPhone: z.string().optional().nullable(),
   dueDate: z.string().optional().nullable(),
+  transactionDate: z.string().optional().nullable(),
 });
 
 // Helper to generate Invoice Number: INV-YYYYMMDD-XXXX (WIB)
-async function generateInvoiceNumber(tx: any): Promise<string> {
-  const dateStr = getWIBDateString().replace(/-/g, "");
+async function generateInvoiceNumber(tx: any, targetDateStr?: string, attemptOffset = 0): Promise<string> {
+  const dateStr = (targetDateStr || getWIBDateString()).replace(/-/g, "");
   const prefix = `INV-${dateStr}`;
 
   const lastSale = await tx.sale.findFirst({
@@ -48,7 +55,7 @@ async function generateInvoiceNumber(tx: any): Promise<string> {
     }
   }
 
-  return `${prefix}-${String(counter).padStart(4, "0")}`;
+  return `${prefix}-${String(counter + attemptOffset).padStart(4, "0")}`;
 }
 
 export async function GET(request: NextRequest) {
@@ -127,7 +134,20 @@ export async function POST(request: NextRequest) {
       customerName,
       customerPhone,
       dueDate,
+      transactionDate,
     } = parsed.data;
+
+    const dateCheck = validateTransactionDateWIB(transactionDate, session.role, "Tanggal transaksi POS");
+    if (!dateCheck.ok) {
+      return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+    }
+
+    const recordDate = dateCheck.isBackdated
+      ? createWIBDateTime(dateCheck.dateStr, getWIBTimeString())
+      : new Date();
+    const finalNotes = dateCheck.isBackdated
+      ? appendBackdateNote(notes?.trim() || null, dateCheck.dateStr, session.name || session.username || "Kasir")
+      : notes?.trim() || null;
 
     // Normalize payment method (KREDIT and NOTA map to CREDIT)
     const isCredit = rawMethod === "CREDIT" || rawMethod === "KREDIT" || rawMethod === "NOTA";
@@ -143,7 +163,9 @@ export async function POST(request: NextRequest) {
 
     // Execute atomic transaction for sale and stock deductions with automatic DB retry
     const result = await withDbRetry(async () => {
-      return await prisma.$transaction(async (tx) => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          return await prisma.$transaction(async (tx) => {
         // 1. Aggregate quantities per productId/voucherId agar duplikat baris tidak lolos cek stok
         const totalProductQty = new Map<string, number>();
         const totalVoucherQty = new Map<string, number>();
@@ -271,7 +293,7 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        const invoiceNumber = await generateInvoiceNumber(tx);
+        const invoiceNumber = await generateInvoiceNumber(tx, dateCheck.dateStr, attempt);
 
         // 2. Create Sale Record
         const sale = await (tx as any).sale.create({
@@ -284,8 +306,8 @@ export async function POST(request: NextRequest) {
             cashGiven: actualCashGiven,
             changeGiven,
             paymentStatus,
-            dueDate: dueDate ? new Date(dueDate) : null,
-            paidAt: paymentStatus === "PAID" ? new Date() : null,
+            dueDate: dueDate ? createWIBDateTime(dueDate, "23:59:59") : null,
+            paidAt: paymentStatus === "PAID" ? recordDate : null,
             paidMethod:
               paymentStatus === "PAID"
                 ? isCredit
@@ -294,7 +316,8 @@ export async function POST(request: NextRequest) {
                 : paymentStatus === "PARTIAL" && actualCashGiven > 0
                 ? "CASH"
                 : null,
-            notes: notes?.trim() || null,
+            notes: finalNotes,
+            createdAt: recordDate,
             cashierId: session.userId,
             customerId: resolvedCustomerId,
             customerName: customerName?.trim() || null,
@@ -340,6 +363,7 @@ export async function POST(request: NextRequest) {
                 referenceId: invoiceNumber,
                 notes: `Penjualan Kasir POS: Faktur #${invoiceNumber}`,
                 createdById: session.userId,
+                createdAt: recordDate,
               },
             });
           } else if (item.itemType === "VOUCHER") {
@@ -362,6 +386,7 @@ export async function POST(request: NextRequest) {
                 newStock: next,
                 referenceId: invoiceNumber,
                 notes: `Penjualan Voucher Kasir: Faktur #${invoiceNumber}`,
+                createdAt: recordDate,
               },
             });
           }
@@ -375,7 +400,15 @@ export async function POST(request: NextRequest) {
             cashier: { select: { id: true, name: true } },
           },
         });
-      });
+          });
+        } catch (err: any) {
+          if (err?.code === "P2002" && attempt < 4) {
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw new Error("Gagal membuat nomor faktur unik setelah 5 percobaan");
     }, { operationName: "Create Sale Transaction" });
 
     const isOwner = session.role === "OWNER";

@@ -189,7 +189,7 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
                   </div>
 
                   <div className="p-3 rounded-2xl bg-white/5 border border-white/10 backdrop-blur-sm">
-                    <span className="text-[10px] text-slate-400 block font-medium">🎟️ Voucher Tunai</span>
+                    <span className="text-[10px] text-slate-400 block font-medium">🎟️ Voucher/Aqua/Tisu</span>
                     <span className="font-bold text-white font-mono text-sm">
                       {formatRupiah(data.physicalCash.voucherCash)}
                     </span>
@@ -272,7 +272,7 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
                             </span>
                           </div>
                           <div className="flex justify-between py-1 border-b border-white/5">
-                            <span>2. Penjualan Voucher Fisik (Cash)</span>
+                            <span>2. Penjualan Voucher / Aqua / Tisu (Cash)</span>
                             <span className="font-mono font-semibold text-white">
                               {formatRupiah(data.physicalCash.voucherCash)}
                             </span>
@@ -333,7 +333,7 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
                             </span>
                           </div>
                           <div className="flex justify-between py-1 border-b border-white/5">
-                            <span>• Voucher QRIS / Transfer</span>
+                            <span>• Voucher / Aqua / Tisu (QRIS / Transfer)</span>
                             <span className="font-mono font-semibold text-white">
                               {formatRupiah(data.physicalCash.nonCash?.voucher || 0)}
                             </span>
@@ -500,7 +500,7 @@ export default function DashboardClient({ currentUser }: DashboardClientProps) {
                     <Ticket className="w-5 h-5" />
                   </div>
                   <div>
-                    <p className="text-xs text-slate-500 font-medium">Voucher Fisik</p>
+                    <p className="text-xs text-slate-500 font-medium">Voucher / Aqua / Tisu</p>
                     <p className="text-base font-bold text-slate-900">
                       {formatRupiah(data.metrics.todayVoucherRevenue)} ({data.metrics.todayVoucherSoldQty} pcs)
                     </p>

@@ -5,6 +5,7 @@ import ExcelJS from "exceljs";
 import { sortVouchers } from "@/lib/voucher-sort";
 import { getWIBPeriodRange } from "@/lib/wibTime";
 import { allocateSaleItemsNetRevenue } from "@/lib/calculations";
+import { classifySaleItem } from "@/lib/itemClassification";
 
 export const dynamic = "force-dynamic";
 
@@ -407,7 +408,36 @@ export async function GET(request: NextRequest) {
 
       if (isCreatedInPeriod) {
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") {
+          const group = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (group === "VOUCHER_AQUA_TISU") {
+            voucherRevenue += item.netSubtotal;
+            voucherCost += item.costPrice * item.quantity;
+            voucherProfit += item.netProfit;
+            voucherSoldPcs += item.quantity;
+
+            voucherItemsRows.push([
+              voucherIdx++,
+              saleDateStr,
+              sale.invoiceNumber,
+              isPOS ? "Kasir POS" : "Pencatatan Sisa Stok",
+              cashierName,
+              item.voucher?.operator || "Aqua / Tisu",
+              item.voucher?.nominal || item.product?.brand || "-",
+              item.itemName,
+              item.quantity,
+              isOwner ? item.costPrice : 0,
+              item.unitPrice,
+              item.netSubtotal,
+              isOwner ? item.netProfit : 0,
+              sale.paymentMethod === "CREDIT" ? "KREDIT" : sale.paymentMethod,
+              sale.paymentStatus === "PAID" ? "Lunas" : "Belum Lunas",
+            ]);
+          } else {
             posRevenue += item.netSubtotal;
             posCost += item.costPrice * item.quantity;
             posProfit += item.netProfit;
@@ -430,29 +460,6 @@ export async function GET(request: NextRequest) {
               sale.paymentStatus === "PAID" ? "Lunas" : "Belum Lunas",
               sale.notes || "-",
             ]);
-          } else if (item.itemType === "VOUCHER") {
-            voucherRevenue += item.netSubtotal;
-            voucherCost += item.costPrice * item.quantity;
-            voucherProfit += item.netProfit;
-            voucherSoldPcs += item.quantity;
-
-            voucherItemsRows.push([
-              voucherIdx++,
-              saleDateStr,
-              sale.invoiceNumber,
-              isPOS ? "Kasir POS" : "Pencatatan Sisa Stok",
-              cashierName,
-              item.voucher?.operator || "Lainnya",
-              item.voucher?.nominal || "-",
-              item.itemName,
-              item.quantity,
-              isOwner ? item.costPrice : 0,
-              item.unitPrice,
-              item.netSubtotal,
-              isOwner ? item.netProfit : 0,
-              sale.paymentMethod === "CREDIT" ? "KREDIT" : sale.paymentMethod,
-              sale.paymentStatus === "PAID" ? "Lunas" : "Belum Lunas",
-            ]);
           }
         }
       }
@@ -460,8 +467,14 @@ export async function GET(request: NextRequest) {
       // Hitung Arus Kas Fisik & Non-Tunai
       if (sale.paymentMethod === "CASH" && isCreatedInPeriod) {
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") cashPos += item.netSubtotal;
-          else if (item.itemType === "VOUCHER") cashVoucher += item.netSubtotal;
+          const group = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (group === "VOUCHER_AQUA_TISU") cashVoucher += item.netSubtotal;
+          else cashPos += item.netSubtotal;
         }
       } else if (sale.paymentMethod === "CREDIT") {
         if (sale.paymentStatus === "PAID" && isSettledInPeriod) {
@@ -486,8 +499,14 @@ export async function GET(request: NextRequest) {
         }
       } else if (isCreatedInPeriod && (sale.paymentMethod === "QRIS" || sale.paymentMethod === "TRANSFER")) {
         for (const item of allocatedItems) {
-          if (item.itemType === "PRODUCT") nonCashPos += item.netSubtotal;
-          else if (item.itemType === "VOUCHER") nonCashVoucher += item.netSubtotal;
+          const group = classifySaleItem({
+            itemType: item.itemType,
+            itemName: item.itemName,
+            productType: item.product?.type,
+            categoryName: item.product?.category?.name,
+          });
+          if (group === "VOUCHER_AQUA_TISU") nonCashVoucher += item.netSubtotal;
+          else nonCashPos += item.netSubtotal;
         }
       }
     }

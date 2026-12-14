@@ -23,7 +23,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
-import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
+import { getWIBDateString, getWIBMonthStartDateString, shiftWIBDateString } from "@/lib/wibTime";
 import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
 export interface VoucherDebtItem {
@@ -113,11 +113,13 @@ export default function VoucherDebtsTab({
 
   // Pay Form
   const [paidMethod, setPaidMethod] = useState<"CASH" | "TRANSFER" | "QRIS">("CASH");
+  const [payDate, setPayDate] = useState<string>(() => getWIBDateString());
   const [payNotes, setPayNotes] = useState("");
 
   // Add Debt Form
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [debtDate, setDebtDate] = useState<string>(() => getWIBDateString());
   const [dueDate, setDueDate] = useState("");
   const [notes, setNotes] = useState("");
   const [debtItems, setDebtItems] = useState<{ voucherId: string; quantity: number }[]>([
@@ -201,6 +203,7 @@ export default function VoucherDebtsTab({
   const handleOpenAddModal = () => {
     setCustomerName("");
     setCustomerPhone("");
+    setDebtDate(getWIBDateString());
     setDueDate("");
     setNotes("");
     setDebtItems([
@@ -285,6 +288,7 @@ export default function VoucherDebtsTab({
         body: JSON.stringify({
           customerName: customerName.trim(),
           customerPhone: customerPhone.trim() || null,
+          debtDate,
           dueDate: dueDate || null,
           notes: notes.trim() || null,
           items: debtItems.map((i) => ({
@@ -316,6 +320,7 @@ export default function VoucherDebtsTab({
   const handleOpenPayModal = (debt: VoucherDebt) => {
     setSelectedDebtForPay(debt);
     setPaidMethod("CASH");
+    setPayDate(getWIBDateString());
     setPayNotes("");
     setErrorMessage(null);
     setIsPayModalOpen(true);
@@ -336,6 +341,7 @@ export default function VoucherDebtsTab({
         body: JSON.stringify({
           action: "PAY",
           paidMethod,
+          paidDate: payDate,
           notes: payNotes.trim() || undefined,
         }),
       });
@@ -956,8 +962,62 @@ export default function VoucherDebtsTab({
                 </span>
               </div>
 
-              {/* Due Date & Notes */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-slate-100 pt-3">
+              {/* Debt Date, Due Date & Notes */}
+              {(() => {
+                const todayWIB = getWIBDateString();
+                const monthStartWIB = getWIBMonthStartDateString();
+                const yesterdayWIB = shiftWIBDateString(todayWIB, -1);
+                const canYesterday = userRole === "OWNER" || yesterdayWIB >= monthStartWIB;
+                return (
+                  <div className="space-y-3 border-t border-slate-100 pt-3">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-semibold text-slate-700">
+                          Tanggal Pengambilan Bon (WIB)
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDebtDate(todayWIB)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                              debtDate === todayWIB
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-white text-slate-600 border-slate-200"
+                            }`}
+                          >
+                            Hari Ini
+                          </button>
+                          {canYesterday && (
+                            <button
+                              type="button"
+                              onClick={() => setDebtDate(yesterdayWIB)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                debtDate === yesterdayWIB
+                                  ? "bg-amber-600 text-white border-amber-600"
+                                  : "bg-white text-slate-600 border-slate-200"
+                              }`}
+                            >
+                              Kemarin
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="date"
+                        value={debtDate}
+                        min={userRole === "OWNER" ? undefined : monthStartWIB}
+                        max={todayWIB}
+                        onChange={(e) => {
+                          if (e.target.value) setDebtDate(e.target.value);
+                        }}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Jatuh Tempo / Janji Bayar
@@ -1094,6 +1154,28 @@ export default function VoucherDebtsTab({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Tanggal Pelunasan Bon (WIB)
+                </label>
+                <input
+                  type="date"
+                  value={payDate}
+                  min={
+                    userRole === "OWNER"
+                      ? getWIBDateString(selectedDebtForPay.createdAt)
+                      : getWIBMonthStartDateString() > getWIBDateString(selectedDebtForPay.createdAt)
+                      ? getWIBMonthStartDateString()
+                      : getWIBDateString(selectedDebtForPay.createdAt)
+                  }
+                  max={getWIBDateString()}
+                  onChange={(e) => {
+                    if (e.target.value) setPayDate(e.target.value);
+                  }}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Catatan Pelunasan (Opsional)
                 </label>
                 <input
@@ -1107,7 +1189,7 @@ export default function VoucherDebtsTab({
 
               <div className="p-3 bg-emerald-50/60 rounded-xl border border-emerald-100 text-[11px] text-emerald-800">
                 💡 Uang sebesar <strong>{formatRupiah(selectedDebtForPay.totalAmount)}</strong> akan otomatis
-                masuk ke omset penjualan hari ini ({paidMethod}).
+                masuk ke omset penjualan tanggal <strong>{payDate}</strong> ({paidMethod}).
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">

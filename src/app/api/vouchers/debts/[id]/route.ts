@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getWIBDateString } from "@/lib/wibTime";
+import {
+  getWIBDateString,
+  getWIBTimeString,
+  getWIBMonthStartDateString,
+  createWIBDateTime,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -10,11 +17,12 @@ const payDebtSchema = z.object({
   action: z.literal("PAY"),
   paidMethod: z.enum(["CASH", "TRANSFER", "QRIS"]).default("CASH"),
   notes: z.string().optional(),
+  paidDate: z.string().optional().nullable(),
 });
 
 // Helper to generate Invoice Number: INV-YYYYMMDD-XXXX (WIB)
-async function generateInvoiceNumber(tx: any): Promise<string> {
-  const dateStr = getWIBDateString().replace(/-/g, "");
+async function generateInvoiceNumber(tx: any, targetDateStr?: string, attemptOffset = 0): Promise<string> {
+  const dateStr = (targetDateStr || getWIBDateString()).replace(/-/g, "");
   const prefix = `INV-${dateStr}`;
 
   const lastSale = await tx.sale.findFirst({
@@ -31,7 +39,7 @@ async function generateInvoiceNumber(tx: any): Promise<string> {
     }
   }
 
-  return `${prefix}-${String(counter).padStart(4, "0")}`;
+  return `${prefix}-${String(counter + attemptOffset).padStart(4, "0")}`;
 }
 
 export async function GET(
@@ -95,90 +103,128 @@ export async function PUT(
       return NextResponse.json({ error: parsed.error.errors[0]?.message }, { status: 400 });
     }
 
-    const { paidMethod, notes: payNotes } = parsed.data;
+    const { paidMethod, notes: payNotes, paidDate } = parsed.data;
 
-    const result = await prisma.$transaction(async (tx) => {
-      const debt = await tx.voucherDebt.findUnique({
-        where: { id: params.id },
-        include: {
-          items: {
-            include: { voucher: true },
-          },
-        },
-      });
+    const dateCheck = validateTransactionDateWIB(paidDate, session.role, "Tanggal pelunasan bon");
+    if (!dateCheck.ok) {
+      return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+    }
 
-      if (!debt) {
-        throw new Error("Data bon voucher tidak ditemukan");
-      }
+    let result: any = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        result = await prisma.$transaction(async (tx) => {
+          const debt = await tx.voucherDebt.findUnique({
+            where: { id: params.id },
+            include: {
+              items: {
+                include: { voucher: true },
+              },
+            },
+          });
 
-      if (debt.status !== "UNPAID") {
-        throw new Error(`Bon voucher ini sudah berstatus ${debt.status === "PAID" ? "Lunas" : "Dibatalkan"}.`);
-      }
+          if (!debt) {
+            throw Object.assign(new Error("Data bon voucher tidak ditemukan"), { statusCode: 404 });
+          }
 
-      // Generate invoice number for the sale transaction
-      const invoiceNumber = await generateInvoiceNumber(tx);
+          if (debt.status !== "UNPAID") {
+            throw new Error(`Bon voucher ini sudah berstatus ${debt.status === "PAID" ? "Lunas" : "Dibatalkan"}.`);
+          }
 
-      // Create Sale record to reflect financial income in sales, cash drawer, and reports
-      const now = new Date();
-      const sale = await tx.sale.create({
-        data: {
-          invoiceNumber,
-          totalAmount: debt.totalAmount,
-          discount: 0,
-          finalAmount: debt.totalAmount,
-          paymentMethod: paidMethod,
-          paymentStatus: "PAID",
-          paidAt: now,
-          paidMethod,
-          cashGiven: debt.totalAmount,
-          changeGiven: 0,
-          customerName: debt.customerName,
-          customerPhone: debt.customerPhone,
-          notes: `Pelunasan Bon #${debt.debtNumber} (${debt.customerName})${payNotes ? " - " + payNotes.trim() : ""}`,
-          cashierId: session.userId,
-          items: {
-            create: debt.items.map((item) => ({
-              itemType: "VOUCHER",
-              voucherId: item.voucherId,
-              itemName: `Voucher Fisik ${item.voucher.operator} ${item.voucher.nominal}`,
-              quantity: item.quantity,
-              costPrice: item.costPrice,
-              unitPrice: item.unitPrice,
-              subtotal: item.subtotal,
-              profit: item.profit,
-            })),
-          },
-        },
-      });
+          const debtCreatedStr = getWIBDateString(debt.createdAt);
+          if (dateCheck.dateStr < debtCreatedStr) {
+            throw new Error(
+              `Tanggal pelunasan bon (${dateCheck.dateStr}) tidak boleh lebih awal dari tanggal bon dibuat (${debtCreatedStr}).`
+            );
+          }
 
-      // Update debt status to PAID
-      const updatedDebt = await tx.voucherDebt.update({
-        where: { id: params.id },
-        data: {
-          status: "PAID",
-          paidAt: new Date(),
-          paidMethod,
-          notes: payNotes
+          const resolvedPaidDate = dateCheck.isBackdated
+            ? createWIBDateTime(dateCheck.dateStr, getWIBTimeString())
+            : new Date();
+          const actorName = session.name || session.username || "Kasir";
+
+          // Generate invoice number for the sale transaction
+          const invoiceNumber = await generateInvoiceNumber(tx, dateCheck.dateStr, attempt);
+
+          const baseSaleNotes = `Pelunasan Bon #${debt.debtNumber} (${debt.customerName})${payNotes ? " - " + payNotes.trim() : ""}`;
+          const finalSaleNotes = dateCheck.isBackdated
+            ? appendBackdateNote(baseSaleNotes, dateCheck.dateStr, actorName, "Pelunasan Mundur")
+            : baseSaleNotes;
+
+          const baseDebtNotes = payNotes
             ? debt.notes
               ? `${debt.notes} | Catatan Pelunasan: ${payNotes.trim()}`
               : `Catatan Pelunasan: ${payNotes.trim()}`
-            : debt.notes,
-        },
-        include: {
-          items: { include: { voucher: true } },
-          cashier: { select: { id: true, name: true } },
-        },
-      });
+            : debt.notes;
+          const finalDebtNotes = dateCheck.isBackdated
+            ? appendBackdateNote(baseDebtNotes, dateCheck.dateStr, actorName, "Pelunasan Mundur")
+            : baseDebtNotes;
 
-      return { debt: updatedDebt, sale };
-    });
+          // Create Sale record to reflect financial income in sales, cash drawer, and reports
+          const sale = await tx.sale.create({
+            data: {
+              invoiceNumber,
+              totalAmount: debt.totalAmount,
+              discount: 0,
+              finalAmount: debt.totalAmount,
+              paymentMethod: paidMethod,
+              paymentStatus: "PAID",
+              createdAt: resolvedPaidDate,
+              paidAt: resolvedPaidDate,
+              paidMethod,
+              cashGiven: debt.totalAmount,
+              changeGiven: 0,
+              customerName: debt.customerName,
+              customerPhone: debt.customerPhone,
+              notes: finalSaleNotes,
+              cashierId: session.userId,
+              items: {
+                create: debt.items.map((item) => ({
+                  itemType: "VOUCHER",
+                  voucherId: item.voucherId,
+                  itemName: `Voucher Fisik ${item.voucher.operator} ${item.voucher.nominal}`,
+                  quantity: item.quantity,
+                  costPrice: item.costPrice,
+                  unitPrice: item.unitPrice,
+                  subtotal: item.subtotal,
+                  profit: item.profit,
+                })),
+              },
+            },
+          });
+
+          // Update debt status to PAID
+          const updatedDebt = await tx.voucherDebt.update({
+            where: { id: params.id },
+            data: {
+              status: "PAID",
+              paidAt: resolvedPaidDate,
+              paidMethod,
+              notes: finalDebtNotes,
+            },
+            include: {
+              items: { include: { voucher: true } },
+              cashier: { select: { id: true, name: true } },
+            },
+          });
+
+          return { debt: updatedDebt, sale };
+        });
+        break;
+      } catch (err: any) {
+        if (err?.code === "P2002" && attempt < 4) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     return NextResponse.json({ success: true, ...result });
   } catch (error: any) {
     console.error("Pay Voucher Debt Error:", error);
     return NextResponse.json(
       { error: error.message || "Gagal memproses pelunasan bon voucher" },
-      { status: 400 }
+      { status: error.statusCode || 400 }
     );
   }
 }
@@ -206,6 +252,16 @@ export async function DELETE(
 
       if (!debt) {
         throw new Error("Data bon voucher tidak ditemukan");
+      }
+
+      if (
+        session.role !== "OWNER" &&
+        getWIBDateString(debt.createdAt) < getWIBMonthStartDateString()
+      ) {
+        throw Object.assign(
+          new Error("Kasir hanya dapat membatalkan bon voucher pada bulan berjalan (mulai tanggal 01)."),
+          { statusCode: 403 }
+        );
       }
 
       if (debt.status === "PAID") {
@@ -261,7 +317,7 @@ export async function DELETE(
     console.error("Cancel Voucher Debt Error:", error);
     return NextResponse.json(
       { error: error.message || "Gagal membatalkan bon voucher" },
-      { status: 400 }
+      { status: error.statusCode || 400 }
     );
   }
 }

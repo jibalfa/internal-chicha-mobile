@@ -6,6 +6,7 @@ import VoucherClient from "./VoucherClient";
 import { prisma } from "@/lib/prisma";
 import { sortVouchers } from "@/lib/voucher-sort";
 import { getWIBTodayRange } from "@/lib/wibTime";
+import { classifySaleItem } from "@/lib/itemClassification";
 
 export const dynamic = "force-dynamic";
 
@@ -40,7 +41,6 @@ export default async function VouchersPage() {
     }),
     prisma.saleItem.findMany({
       where: {
-        OR: [{ itemType: "VOUCHER" }, { voucherId: { not: null } }],
         sale: {
           paymentStatus: { not: "CANCELLED" },
           createdAt: {
@@ -51,6 +51,11 @@ export default async function VouchersPage() {
       },
       include: {
         voucher: true,
+        product: {
+          include: {
+            category: true,
+          },
+        },
         sale: {
           select: {
             id: true,
@@ -83,13 +88,24 @@ export default async function VouchersPage() {
         voucher: m.voucher ? { ...m.voucher, costPrice: 0 } : m.voucher,
       }));
 
+  const voucherGroupTodaySales = todaySales.filter(
+    (s: any) =>
+      classifySaleItem({
+        itemType: s.itemType,
+        itemName: s.itemName,
+        productType: s.product?.type,
+        categoryName: s.product?.category?.name,
+      }) === "VOUCHER_AQUA_TISU"
+  );
+
   const sanitizedTodaySales = isOwner
-    ? todaySales
-    : todaySales.map((s) => ({
+    ? voucherGroupTodaySales
+    : voucherGroupTodaySales.map((s: any) => ({
         ...s,
         costPrice: 0,
         profit: 0,
         voucher: s.voucher ? { ...s.voucher, costPrice: 0 } : s.voucher,
+        product: s.product ? { ...s.product, costPrice: 0 } : s.product,
       }));
 
   return (

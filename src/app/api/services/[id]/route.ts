@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import {
+  getWIBDateString,
+  getWIBTimeString,
+  getWIBMonthStartDateString,
+  createWIBDateTime,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 
 export const dynamic = "force-dynamic";
 
@@ -74,6 +82,16 @@ export async function PUT(
       );
     }
 
+    if (
+      session.role !== "OWNER" &&
+      getWIBDateString(existing.createdAt) < getWIBMonthStartDateString()
+    ) {
+      return NextResponse.json(
+        { error: "Kasir hanya dapat mengedit servis pada bulan berjalan (mulai tanggal 01)." },
+        { status: 403 }
+      );
+    }
+
     const {
       deviceType,
       issue,
@@ -87,6 +105,8 @@ export async function PUT(
       paymentStatus,
       paymentMethod,
       notes,
+      serviceDate,
+      completedDate,
     } = body;
 
     const isOwner = session.role === "OWNER";
@@ -125,6 +145,33 @@ export async function PUT(
     const nextStatus = status || existing.status;
     const nextPaymentStatus = paymentStatus || existing.paymentStatus;
 
+    let validatedServiceDateStr: string | null = null;
+    if (serviceDate !== undefined && serviceDate !== null && String(serviceDate).trim() !== "") {
+      const check = validateTransactionDateWIB(String(serviceDate), session.role, "Tanggal servis masuk");
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status });
+      }
+      validatedServiceDateStr = check.dateStr;
+    }
+
+    let validatedCompletedDateStr: string | null = null;
+    if (completedDate !== undefined && completedDate !== null && String(completedDate).trim() !== "") {
+      const check = validateTransactionDateWIB(String(completedDate), session.role, "Tanggal servis selesai");
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error }, { status: check.status });
+      }
+      validatedCompletedDateStr = check.dateStr;
+    }
+
+    const originalCreatedDateStr = getWIBDateString(existing.createdAt);
+    const resolvedCreatedDateStr = validatedServiceDateStr || originalCreatedDateStr;
+    if (nextStatus === "COMPLETED" && validatedCompletedDateStr && validatedCompletedDateStr < resolvedCreatedDateStr) {
+      return NextResponse.json(
+        { error: `Tanggal selesai/bayar (${validatedCompletedDateStr}) tidak boleh lebih awal dari tanggal masuk servis (${resolvedCreatedDateStr}).` },
+        { status: 400 }
+      );
+    }
+
     const updateData: any = {
       deviceType: deviceType !== undefined ? deviceType.trim() : existing.deviceType,
       issue: issue !== undefined ? issue.trim() : existing.issue,
@@ -142,14 +189,38 @@ export async function PUT(
       notes: notes !== undefined ? (notes ? notes.trim() : null) : existing.notes,
     };
 
+    if (validatedServiceDateStr && validatedServiceDateStr !== originalCreatedDateStr) {
+      updateData.createdAt = createWIBDateTime(validatedServiceDateStr, getWIBTimeString(existing.createdAt));
+    }
+
     if (nextStatus !== "COMPLETED") {
       updateData.completedAt = null;
+    } else if (validatedCompletedDateStr) {
+      const timeStr = existing.completedAt ? getWIBTimeString(existing.completedAt) : getWIBTimeString();
+      updateData.completedAt = createWIBDateTime(validatedCompletedDateStr, timeStr);
     } else if (
       existing.status !== "COMPLETED" ||
       (existing.paymentStatus !== "PAID" && nextPaymentStatus === "PAID") ||
       !existing.completedAt
     ) {
       updateData.completedAt = new Date();
+    }
+
+    const todayWIB = getWIBDateString();
+    const targetBackdateStamp =
+      (validatedCompletedDateStr && validatedCompletedDateStr < todayWIB && (!existing.completedAt || validatedCompletedDateStr !== getWIBDateString(existing.completedAt)))
+        ? validatedCompletedDateStr
+        : validatedServiceDateStr && validatedServiceDateStr < todayWIB && validatedServiceDateStr !== originalCreatedDateStr
+        ? validatedServiceDateStr
+        : null;
+
+    if (targetBackdateStamp) {
+      updateData.notes = appendBackdateNote(
+        updateData.notes,
+        targetBackdateStamp,
+        session.name || session.username || "Kasir",
+        "Edit Tanggal"
+      );
     }
 
     const updated = await (prisma as any).serviceRecord.update({

@@ -46,6 +46,7 @@ import BarcodeScannerModal from "@/components/BarcodeScannerModal";
 import { useBarcodeScanner } from "@/lib/useBarcodeScanner";
 import { playSuccessBeep, playErrorBeep } from "@/lib/sound";
 import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
+import { getWIBDateString, getWIBMonthStartDateString, shiftWIBDateString } from "@/lib/wibTime";
 
 interface Product {
   id: string;
@@ -177,6 +178,11 @@ export default function PosClient({
   const [cashGiven, setCashGiven] = useState<number>(0);
   const [creditDueDate, setCreditDueDate] = useState<string>("");
   const [creditNotes, setCreditNotes] = useState<string>("");
+  const todayWIB = getWIBDateString();
+  const monthStartWIB = getWIBMonthStartDateString();
+  const yesterdayWIB = shiftWIBDateString(todayWIB, -1);
+  const canPickYesterday = userRole === "OWNER" || yesterdayWIB >= monthStartWIB;
+  const [transactionDate, setTransactionDate] = useState<string>(todayWIB);
 
   // Item Price Edit Modal / Inline State
   const [editingPriceItemId, setEditingPriceItemId] = useState<string | null>(null);
@@ -762,6 +768,7 @@ export default function PosClient({
         customerPhone: selectedCustomer?.phone || null,
         dueDate: paymentMethod === "CREDIT" && creditDueDate ? creditDueDate : null,
         notes: creditNotes?.trim() || null,
+        transactionDate,
       };
 
       const res = await fetch("/api/sales", {
@@ -799,6 +806,7 @@ export default function PosClient({
       setCashGiven(0);
       setCreditDueDate("");
       setCreditNotes("");
+      setTransactionDate(getWIBDateString());
       if (typeof window !== "undefined") {
         localStorage.removeItem("chicha_pos_cart");
         localStorage.removeItem("chicha_pos_customer");
@@ -1254,6 +1262,60 @@ export default function PosClient({
               <span>Total Tagihan</span>
               <span className="text-lg text-indigo-600">{formatRupiah(finalTotal)}</span>
             </div>
+          </div>
+
+          {/* Tanggal Transaksi (Dukungan Input Mundur / Masa Lampau) */}
+          <div className="space-y-1.5 pt-1 bg-slate-50/80 p-3 rounded-2xl border border-slate-200/80">
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Tanggal Transaksi</span>
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTransactionDate(todayWIB)}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                    transactionDate === todayWIB
+                      ? "bg-indigo-600 text-white border-indigo-600"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  Hari Ini
+                </button>
+                {canPickYesterday && (
+                  <button
+                    type="button"
+                    onClick={() => setTransactionDate(yesterdayWIB)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                      transactionDate === yesterdayWIB
+                        ? "bg-amber-600 text-white border-amber-600"
+                        : "bg-white text-slate-600 border-slate-200 hover:bg-amber-50"
+                    }`}
+                  >
+                    Kemarin
+                  </button>
+                )}
+              </div>
+            </div>
+            <input
+              type="date"
+              value={transactionDate}
+              min={userRole === "OWNER" ? undefined : monthStartWIB}
+              max={todayWIB}
+              onChange={(e) => {
+                if (e.target.value) setTransactionDate(e.target.value);
+              }}
+              className="w-full bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+            />
+            {transactionDate < todayWIB && (
+              <div className="flex items-start gap-1.5 p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-medium">
+                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Mode transaksi masa lampau (<b>{transactionDate}</b>). Kas, omzet & faktur akan tercatat pada tanggal tersebut.
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Payment Method Selector (CASH, QRIS, TRANSFER, KREDIT/NOTA) */}

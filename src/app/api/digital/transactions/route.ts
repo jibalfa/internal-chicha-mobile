@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { calculateDigitalProfit } from "@/lib/calculations";
-import { createWIBDateTime, getWIBDayRange, getWIBDateString } from "@/lib/wibTime";
+import {
+  createWIBDateTime,
+  getWIBDayRange,
+  getWIBDateString,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -124,8 +130,15 @@ export async function POST(request: NextRequest) {
       time,
     } = parsed.data;
 
-    // Determine target record date (supports past dates presisi WIB)
-    const recordDate = date ? createWIBDateTime(date, time) : new Date();
+    // Determine target record date (supports past dates presisi WIB with calendar-month RBAC)
+    const dateCheck = validateTransactionDateWIB(date, session.role, "Tanggal transaksi digital");
+    if (!dateCheck.ok) {
+      return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+    }
+    const recordDate = dateCheck.isBackdated || time ? createWIBDateTime(dateCheck.dateStr, time) : new Date();
+    const finalNotes = dateCheck.isBackdated
+      ? appendBackdateNote(notes?.trim() || null, dateCheck.dateStr, session.name || session.username || "Kasir")
+      : notes?.trim() || null;
 
     let targetProductId = digitalProductId;
     let costPrice = 0;
@@ -199,7 +212,7 @@ export async function POST(request: NextRequest) {
               profit,
               paymentMethod: paymentMethod || "CASH",
               status,
-              notes: notes?.trim() || null,
+              notes: finalNotes,
               cashierId: session.userId,
               createdAt: recordDate,
             } as any,

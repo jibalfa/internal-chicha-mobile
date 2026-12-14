@@ -14,7 +14,7 @@ const createProductSchema = z.object({
   stock: z.number().int().min(0, "Stok awal tidak boleh negatif").default(0),
   minStock: z.number().int().min(0).default(5),
   supplierId: z.string().optional().nullable(),
-  type: z.enum(["ACCESSORY", "GENERAL"]).default("ACCESSORY"),
+  type: z.enum(["ACCESSORY", "GENERAL", "VOUCHER_ITEM"]).default("ACCESSORY"),
 });
 
 export const dynamic = "force-dynamic";

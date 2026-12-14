@@ -1,7 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { createWIBDateTime, getWIBDayRange, getWIBDateString, getWIBTimeString } from "@/lib/wibTime";
+import {
+  createWIBDateTime,
+  getWIBDayRange,
+  getWIBDateString,
+  getWIBTimeString,
+  getWIBMonthStartDateString,
+  validateTransactionDateWIB,
+  appendBackdateNote,
+} from "@/lib/wibTime";
+import { classifySaleItem } from "@/lib/itemClassification";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -39,13 +48,9 @@ export async function GET(request: NextRequest) {
       ? getWIBDayRange(dateParam)
       : getWIBDayRange(getWIBDateString());
 
-    // Fetch sale items of type VOUCHER created on this date (presisi WIB, abaikan yang dibatalkan)
-    const saleItems = await prisma.saleItem.findMany({
+    // Fetch sale items kelompok Voucher (termasuk Voucher Fisik & Aqua/Tisu dari POS), abaikan yang dibatalkan
+    const rawSaleItems = await prisma.saleItem.findMany({
       where: {
-        OR: [
-          { itemType: "VOUCHER" },
-          { voucherId: { not: null } },
-        ],
         sale: {
           paymentStatus: { not: "CANCELLED" },
           createdAt: {
@@ -72,9 +77,24 @@ export async function GET(request: NextRequest) {
           },
         },
         voucher: true,
+        product: {
+          include: {
+            category: true,
+          },
+        },
       },
       orderBy: { id: "desc" },
     });
+
+    const saleItems = rawSaleItems.filter(
+      (it: any) =>
+        classifySaleItem({
+          itemType: it.itemType,
+          itemName: it.itemName,
+          productType: it.product?.type,
+          categoryName: it.product?.category?.name,
+        }) === "VOUCHER_AQUA_TISU"
+    );
 
     const isOwner = session.role === "OWNER";
     const sanitizedItems = isOwner
@@ -84,6 +104,7 @@ export async function GET(request: NextRequest) {
           costPrice: 0,
           profit: 0,
           voucher: it.voucher ? { ...it.voucher, costPrice: 0 } : null,
+          product: it.product ? { ...it.product, costPrice: 0 } : null,
         }));
 
     return NextResponse.json({ saleItems: sanitizedItems });
@@ -112,8 +133,20 @@ export async function POST(request: NextRequest) {
 
     const { items, notes, date: dateParam } = parsed.data;
 
+    const dateCheck = validateTransactionDateWIB(dateParam, session.role, "Tanggal penjualan voucher");
+    if (!dateCheck.ok) {
+      return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+    }
+
     // Determine target record date (supports past dates presisi WIB)
-    const recordDate = dateParam ? createWIBDateTime(dateParam) : new Date();
+    const recordDate = dateCheck.isBackdated ? createWIBDateTime(dateCheck.dateStr) : new Date();
+    const saleNotes = dateCheck.isBackdated
+      ? appendBackdateNote(
+          notes || "Pencatatan Rekap Penjualan Voucher",
+          dateCheck.dateStr,
+          session.name || session.username || "Kasir"
+        )
+      : notes || "Pencatatan Rekap Penjualan Voucher";
 
     const result = await prisma.$transaction(async (tx) => {
       let totalAmount = 0;
@@ -213,7 +246,7 @@ export async function POST(request: NextRequest) {
           paidMethod: "CASH",
           paidAt: recordDate,
           cashierId: session.userId,
-          notes: notes || "Pencatatan Rekap Penjualan Voucher",
+          notes: saleNotes,
           createdAt: recordDate,
           items: {
             create: saleItemsToCreate,
@@ -282,6 +315,15 @@ export async function PUT(request: NextRequest) {
 
     const { saleItemId, newQuantity, newUnitPrice, date } = parsed.data;
 
+    let validatedDateStr: string | null = null;
+    if (date && date.trim()) {
+      const dateCheck = validateTransactionDateWIB(date, session.role, "Tanggal koreksi voucher");
+      if (!dateCheck.ok) {
+        return NextResponse.json({ error: dateCheck.error }, { status: dateCheck.status });
+      }
+      validatedDateStr = dateCheck.dateStr;
+    }
+
     const updatedSaleItem = await prisma.$transaction(async (tx) => {
       const existingItem = await tx.saleItem.findUnique({
         where: { id: saleItemId },
@@ -290,6 +332,23 @@ export async function PUT(request: NextRequest) {
 
       if (!existingItem) {
         throw new Error("Pencatatan penjualan tidak ditemukan.");
+      }
+
+      if (
+        session.role !== "OWNER" &&
+        existingItem.sale?.createdAt &&
+        getWIBDateString(existingItem.sale.createdAt) < getWIBMonthStartDateString()
+      ) {
+        throw Object.assign(
+          new Error("Kasir hanya dapat mengoreksi penjualan voucher pada bulan berjalan (mulai tanggal 01)."),
+          { statusCode: 403 }
+        );
+      }
+
+      if (existingItem.itemType === "PRODUCT" && !existingItem.voucherId) {
+        throw new Error(
+          "Penjualan Aqua/Tisu dari Kasir POS harap dikoreksi atau dibatalkan melalui menu Riwayat Transaksi."
+        );
       }
 
       if (existingItem.sale?.paymentStatus === "CANCELLED") {
@@ -306,12 +365,12 @@ export async function PUT(request: NextRequest) {
       const originalDateWib = existingItem.sale?.createdAt
         ? getWIBDateString(existingItem.sale.createdAt)
         : null;
-      const dateActuallyChanged = Boolean(date && originalDateWib && date !== originalDateWib);
+      const dateActuallyChanged = Boolean(validatedDateStr && originalDateWib && validatedDateStr !== originalDateWib);
       const originalTimeWib = existingItem.sale?.createdAt
         ? getWIBTimeString(existingItem.sale.createdAt)
         : undefined;
-      const targetDate = dateActuallyChanged && date
-        ? createWIBDateTime(date, originalTimeWib)
+      const targetDate = dateActuallyChanged && validatedDateStr
+        ? createWIBDateTime(validatedDateStr, originalTimeWib)
         : existingItem.sale?.createdAt;
       const dateDiff = dateActuallyChanged;
 
@@ -414,6 +473,17 @@ export async function PUT(request: NextRequest) {
       }
       if (dateActuallyChanged && targetDate) {
         saleUpdateData.createdAt = targetDate;
+        if (existingItem.sale?.paymentStatus === "PAID") {
+          saleUpdateData.paidAt = targetDate;
+        }
+        if (validatedDateStr && validatedDateStr < getWIBDateString()) {
+          saleUpdateData.notes = appendBackdateNote(
+            existingItem.sale?.notes,
+            validatedDateStr,
+            session.name || session.username || "Kasir",
+            "Edit Tanggal"
+          );
+        }
       }
 
       await tx.sale.update({
@@ -429,7 +499,7 @@ export async function PUT(request: NextRequest) {
     console.error("Voucher Correction Error:", error);
     return NextResponse.json(
       { error: error.message || "Gagal mengoreksi penjualan voucher" },
-      { status: 400 }
+      { status: error.statusCode || 400 }
     );
   }
 }
@@ -457,6 +527,23 @@ export async function DELETE(request: NextRequest) {
 
       if (!existingItem) {
         throw new Error("Pencatatan penjualan voucher tidak ditemukan.");
+      }
+
+      if (
+        session.role !== "OWNER" &&
+        existingItem.sale?.createdAt &&
+        getWIBDateString(existingItem.sale.createdAt) < getWIBMonthStartDateString()
+      ) {
+        throw Object.assign(
+          new Error("Kasir hanya dapat membatalkan penjualan voucher pada bulan berjalan (mulai tanggal 01)."),
+          { statusCode: 403 }
+        );
+      }
+
+      if (existingItem.itemType === "PRODUCT" && !existingItem.voucherId) {
+        throw new Error(
+          "Penjualan Aqua/Tisu dari Kasir POS harap dikoreksi atau dibatalkan melalui menu Riwayat Transaksi."
+        );
       }
 
       if (existingItem.sale?.paymentStatus === "CANCELLED") {
@@ -540,7 +627,7 @@ export async function DELETE(request: NextRequest) {
     console.error("Delete Voucher Sale Item Error:", error);
     return NextResponse.json(
       { error: error.message || "Gagal membatalkan pencatatan penjualan voucher" },
-      { status: 400 }
+      { status: error.statusCode || 400 }
     );
   }
 }
