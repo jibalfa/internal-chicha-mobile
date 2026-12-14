@@ -25,12 +25,24 @@ import {
 import { formatRupiah } from "@/lib/calculations";
 import { notifyDataChanged, useLiveSync } from "@/lib/liveSync";
 
+interface ServiceTypeRow {
+  id?: string;
+  name: string;
+  percentage: number;
+  sheetColumnLabel: string | null;
+  sortOrder?: number;
+  isDefault: boolean;
+}
+
 interface TechnicianItem {
   id: string;
   name: string;
   phone: string;
   address: string;
   defaultPercentage: number;
+  hasServiceTypes?: boolean;
+  sheetColumnLabel?: string | null;
+  serviceTypes?: ServiceTypeRow[];
   isActive: boolean;
   createdAt: string;
   totalServicesCount: number;
@@ -70,6 +82,11 @@ export default function TechniciansClient({
   const [formPhone, setFormPhone] = useState("");
   const [formAddress, setFormAddress] = useState("");
   const [formPercentage, setFormPercentage] = useState("50");
+  const [formHasServiceTypes, setFormHasServiceTypes] = useState(false);
+  const [formSheetColumnLabel, setFormSheetColumnLabel] = useState("");
+  const [formServiceTypes, setFormServiceTypes] = useState<
+    Array<{ id?: string; name: string; percentage: string; sheetColumnLabel: string; isDefault: boolean }>
+  >([]);
   const [formIsActive, setFormIsActive] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
@@ -112,6 +129,12 @@ export default function TechniciansClient({
     setFormPhone("");
     setFormAddress("");
     setFormPercentage("50");
+    setFormHasServiceTypes(false);
+    setFormSheetColumnLabel("");
+    setFormServiceTypes([
+      { name: "Perbaikan", percentage: "50", sheetColumnLabel: "", isDefault: true },
+      { name: "Penggantian", percentage: "30", sheetColumnLabel: "", isDefault: false },
+    ]);
     setFormIsActive(true);
     setFormError("");
     setIsModalOpen(true);
@@ -124,6 +147,32 @@ export default function TechniciansClient({
     setFormPhone(tech.phone || "");
     setFormAddress(tech.address || "");
     setFormPercentage(String(tech.defaultPercentage ?? 50));
+    setFormHasServiceTypes(Boolean(tech.hasServiceTypes));
+    setFormSheetColumnLabel(tech.sheetColumnLabel || "");
+    setFormServiceTypes(
+      tech.serviceTypes && tech.serviceTypes.length > 0
+        ? tech.serviceTypes.map((st) => ({
+            id: st.id,
+            name: st.name,
+            percentage: String(st.percentage),
+            sheetColumnLabel: st.sheetColumnLabel || "",
+            isDefault: Boolean(st.isDefault),
+          }))
+        : [
+            {
+              name: "Perbaikan",
+              percentage: "50",
+              sheetColumnLabel: `${tech.name.toUpperCase()} (Perbaikan)`,
+              isDefault: true,
+            },
+            {
+              name: "Penggantian",
+              percentage: "30",
+              sheetColumnLabel: `${tech.name.toUpperCase()} (Penggantian)`,
+              isDefault: false,
+            },
+          ]
+    );
     setFormIsActive(tech.isActive);
     setFormError("");
     setIsModalOpen(true);
@@ -157,9 +206,28 @@ export default function TechniciansClient({
     }
 
     const pct = parseFloat(formPercentage);
-    if (isNaN(pct) || pct < 0 || pct > 100) {
+    if (!formHasServiceTypes && (isNaN(pct) || pct < 0 || pct > 100)) {
       setFormError("Persentase harus berupa angka antara 0% s/d 100%.");
       return;
+    }
+
+    if (formHasServiceTypes) {
+      if (formServiceTypes.length === 0) {
+        setFormError("Tambahkan minimal 1 jenis servis jika mode multi-tarif aktif.");
+        return;
+      }
+      for (let i = 0; i < formServiceTypes.length; i++) {
+        const st = formServiceTypes[i];
+        if (!st.name.trim()) {
+          setFormError(`Nama jenis servis baris #${i + 1} wajib diisi.`);
+          return;
+        }
+        const stPct = parseFloat(st.percentage);
+        if (isNaN(stPct) || stPct < 0 || stPct > 100) {
+          setFormError(`Persentase "${st.name}" harus antara 0% s/d 100%.`);
+          return;
+        }
+      }
     }
 
     setSubmitting(true);
@@ -181,7 +249,21 @@ export default function TechniciansClient({
           name: formName.trim(),
           phone: formPhone.trim(),
           address: formAddress.trim(),
-          defaultPercentage: pct,
+          defaultPercentage: formHasServiceTypes
+            ? parseFloat((formServiceTypes.find((t) => t.isDefault) || formServiceTypes[0])?.percentage || "50")
+            : pct,
+          hasServiceTypes: formHasServiceTypes,
+          sheetColumnLabel: formHasServiceTypes ? null : formSheetColumnLabel.trim() || null,
+          serviceTypes: formHasServiceTypes
+            ? formServiceTypes.map((st, idx) => ({
+                id: st.id,
+                name: st.name.trim(),
+                percentage: parseFloat(st.percentage),
+                sheetColumnLabel: st.sheetColumnLabel.trim() || null,
+                sortOrder: idx + 1,
+                isDefault: st.isDefault,
+              }))
+            : undefined,
           isActive: formIsActive,
         }),
       });
@@ -412,7 +494,7 @@ export default function TechniciansClient({
                         <h3 className="font-extrabold text-slate-900 text-base leading-tight">
                           {tech.name}
                         </h3>
-                        <div className="flex items-center gap-2 mt-1">
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
                           <span
                             className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
                               tech.isActive
@@ -422,9 +504,33 @@ export default function TechniciansClient({
                           >
                             {tech.isActive ? "Aktif" : "Nonaktif"}
                           </span>
-                          <span className="text-[11px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200">
-                            Bagi Hasil: {tech.defaultPercentage}%
-                          </span>
+                          {tech.hasServiceTypes && tech.serviceTypes && tech.serviceTypes.length > 0 ? (
+                            tech.serviceTypes.map((st) => (
+                              <span
+                                key={st.id || st.name}
+                                className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200"
+                                title={st.sheetColumnLabel ? `Kolom Sheet: ${st.sheetColumnLabel}` : "Tidak masuk Sheet"}
+                              >
+                                {st.name} {st.percentage}%
+                                {st.sheetColumnLabel ? ` · Sheet: ${st.sheetColumnLabel}` : ""}
+                              </span>
+                            ))
+                          ) : (
+                            <>
+                              <span className="text-[11px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200">
+                                Bagi Hasil: {tech.defaultPercentage}%
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                  tech.sheetColumnLabel
+                                    ? "bg-emerald-50/70 text-emerald-700 border-emerald-200"
+                                    : "bg-slate-100 text-slate-500 border-slate-200"
+                                }`}
+                              >
+                                {tech.sheetColumnLabel ? `Sheet: ${tech.sheetColumnLabel}` : "Tidak masuk Sheet"}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -517,7 +623,7 @@ export default function TechniciansClient({
       {/* Modal: Tambah / Edit Teknisi */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-2xl border border-slate-100 space-y-5 animate-scaleUp">
+          <div className="bg-white rounded-3xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-slate-100 space-y-5 animate-scaleUp">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-2xl bg-teal-100 text-teal-700 flex items-center justify-center">
@@ -575,29 +681,186 @@ export default function TechniciansClient({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Persentase Komisi Default (%) <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
+              {/* Sakelar Multi-Tarif / Dropdown Jenis Servis */}
+              <div className="p-3.5 rounded-2xl bg-indigo-50/60 border border-indigo-200 space-y-3">
+                <label className="flex items-start gap-2.5 cursor-pointer">
                   <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.5"
-                    required
-                    value={formPercentage}
-                    onChange={(e) => setFormPercentage(e.target.value)}
-                    placeholder="50"
-                    className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 text-slate-800 pr-10"
+                    type="checkbox"
+                    checked={formHasServiceTypes}
+                    onChange={(e) => setFormHasServiceTypes(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
                   />
-                  <span className="absolute right-3.5 top-3 text-xs font-bold text-slate-400">
-                    %
-                  </span>
-                </div>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Persen hak teknisi dari biaya jasa servis (contoh: 50% berarti 50% untuk teknisi, 50% untuk toko).
-                </p>
+                  <div>
+                    <span className="block text-xs font-extrabold text-indigo-950">
+                      Aktifkan Dropdown Jenis Servis (Multi-Tarif)
+                    </span>
+                    <span className="block text-[11px] text-indigo-700 mt-0.5">
+                      Aktifkan hanya untuk teknisi dengan tarif berbeda per jenis pekerjaan (contoh: RAPI → Perbaikan 50% vs Penggantian 30%).
+                    </span>
+                  </div>
+                </label>
+
+                {!formHasServiceTypes ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Komisi Default (%) <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.5"
+                          required
+                          value={formPercentage}
+                          onChange={(e) => setFormPercentage(e.target.value)}
+                          placeholder="50"
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold focus:outline-none focus:border-teal-500 text-slate-800 pr-8"
+                        />
+                        <span className="absolute right-3 top-2 text-xs font-bold text-slate-400">%</span>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Label Kolom Google Sheet
+                      </label>
+                      <input
+                        type="text"
+                        value={formSheetColumnLabel}
+                        onChange={(e) => setFormSheetColumnLabel(e.target.value)}
+                        placeholder="Kosong = tidak disync"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold focus:outline-none focus:border-teal-500 text-slate-800"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-indigo-900 uppercase tracking-wider">
+                        Daftar Jenis Servis &amp; Tarif
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormServiceTypes((prev) => [
+                            ...prev,
+                            { name: "", percentage: "50", sheetColumnLabel: "", isDefault: prev.length === 0 },
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Tambah Jenis</span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      {formServiceTypes.map((st, idx) => {
+                        const pctNum = parseFloat(st.percentage);
+                        const storePct = !isNaN(pctNum) ? Math.max(0, Math.min(100, 100 - pctNum)) : 50;
+                        return (
+                          <div
+                            key={idx}
+                            className="p-2.5 rounded-xl bg-white border border-indigo-200/80 space-y-2"
+                          >
+                            <div className="grid grid-cols-12 gap-2 items-center">
+                              <div className="col-span-5">
+                                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                  Nama Jenis Servis *
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={st.name}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setFormServiceTypes((prev) =>
+                                      prev.map((row, rIdx) => (rIdx === idx ? { ...row, name: v } : row))
+                                    );
+                                  }}
+                                  placeholder="Perbaikan"
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-800"
+                                />
+                              </div>
+                              <div className="col-span-3">
+                                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                  % Teknisi (Toko {storePct}%)
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="100"
+                                  step="0.5"
+                                  required
+                                  value={st.percentage}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setFormServiceTypes((prev) =>
+                                      prev.map((row, rIdx) => (rIdx === idx ? { ...row, percentage: v } : row))
+                                    );
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-800"
+                                />
+                              </div>
+                              <div className="col-span-4">
+                                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                  Kolom Google Sheet
+                                </label>
+                                <input
+                                  type="text"
+                                  value={st.sheetColumnLabel}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setFormServiceTypes((prev) =>
+                                      prev.map((row, rIdx) =>
+                                        rIdx === idx ? { ...row, sheetColumnLabel: v } : row
+                                      )
+                                    );
+                                  }}
+                                  placeholder="Mis: RAPI (Perbaikan)"
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800"
+                                />
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px]">
+                              <label className="flex items-center gap-1.5 font-semibold text-slate-600 cursor-pointer">
+                                <input
+                                  type="radio"
+                                  name="defaultServiceType"
+                                  checked={st.isDefault}
+                                  onChange={() =>
+                                    setFormServiceTypes((prev) =>
+                                      prev.map((row, rIdx) => ({ ...row, isDefault: rIdx === idx }))
+                                    )
+                                  }
+                                />
+                                <span>Pilihan Default</span>
+                              </label>
+                              {formServiceTypes.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFormServiceTypes((prev) => {
+                                      const filtered = prev.filter((_, rIdx) => rIdx !== idx);
+                                      if (filtered.length > 0 && !filtered.some((x) => x.isDefault)) {
+                                        filtered[0].isDefault = true;
+                                      }
+                                      return filtered;
+                                    })
+                                  }
+                                  className="text-rose-600 hover:text-rose-700 font-bold"
+                                >
+                                  Hapus
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div>

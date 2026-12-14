@@ -20,6 +20,8 @@ import {
   Tag,
   Layers,
   ChevronRight,
+  ChevronDown,
+  FileSpreadsheet,
 } from "lucide-react";
 import { formatRupiah } from "@/lib/calculations";
 
@@ -110,6 +112,41 @@ export default function DailyClosingTab() {
   const [error, setError] = useState<string | null>(null);
   const [exportLoading, setExportLoading] = useState<boolean>(false);
 
+  // Google Sheets Auto-Sync state
+  const [sheetStatus, setSheetStatus] = useState<{
+    configured: boolean;
+    recentLogs: Array<{
+      id: string;
+      targetDate: string;
+      sheetName: string;
+      triggerSource: string;
+      status: string;
+      errorMessage?: string | null;
+      triggeredBy?: string | null;
+      createdAt: string;
+    }>;
+  } | null>(null);
+  const [sheetSyncing, setSheetSyncing] = useState<"DATE" | "MONTH" | null>(null);
+  const [sheetFeedback, setSheetFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [showSheetLogs, setShowSheetLogs] = useState(false);
+
+  const fetchSheetStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/integrations/google-sheets/sync?_t=${Date.now()}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setSheetStatus({
+          configured: Boolean(json.configured),
+          recentLogs: Array.isArray(json.recentLogs) ? json.recentLogs : [],
+        });
+      }
+    } catch {
+      // Ignore silent status error
+    }
+  }, []);
+
   const fetchDailyClosing = useCallback(async (dateStr: string, opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
     setError(null);
@@ -135,6 +172,47 @@ export default function DailyClosingTab() {
   useEffect(() => {
     fetchDailyClosing(selectedDate);
   }, [selectedDate, fetchDailyClosing]);
+
+  useEffect(() => {
+    fetchSheetStatus();
+  }, [fetchSheetStatus]);
+
+  const handleSyncToSheet = async (mode: "DATE" | "MONTH") => {
+    if (sheetSyncing) return;
+    setSheetSyncing(mode);
+    setSheetFeedback(null);
+    try {
+      const payload =
+        mode === "DATE"
+          ? { mode: "DATE", date: selectedDate }
+          : { mode: "MONTH", month: selectedDate.slice(0, 7) };
+      const res = await fetch("/api/integrations/google-sheets/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Gagal menyinkronkan ke Google Sheet");
+      }
+      const batchSummary = (json.results || [])
+        .map((r: any) => `${r.sheetName} (${(r.updatedDays || []).length} hari)`)
+        .join(", ");
+      setSheetFeedback({
+        type: "success",
+        text: `Berhasil disinkronkan ke Google Sheet: ${batchSummary || selectedDate}.`,
+      });
+      await fetchSheetStatus();
+    } catch (err: any) {
+      setSheetFeedback({
+        type: "error",
+        text: err.message || "Gagal menyinkronkan ke Google Sheet.",
+      });
+      await fetchSheetStatus();
+    } finally {
+      setSheetSyncing(null);
+    }
+  };
 
   // Auto-sync live refresh ketika ada input transaksi baru di tab lain atau perangkat lain
   useLiveSync(
@@ -243,6 +321,140 @@ export default function DailyClosingTab() {
             <span>Cetak Rekap</span>
           </button>
         </div>
+      </div>
+
+      {/* Bar Sinkronisasi Otomatis Google Sheet (Hidden in Print) */}
+      <div className="print:hidden bg-gradient-to-r from-emerald-50/80 via-white to-teal-50/70 p-4 rounded-3xl border border-emerald-200/80 shadow-sm space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+              <FileSpreadsheet className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                  Sinkronisasi Google Sheet ChiCha Mobile
+                </h3>
+                {sheetStatus && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      sheetStatus.configured
+                        ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                        : "bg-amber-100 text-amber-800 border-amber-300"
+                    }`}
+                  >
+                    {sheetStatus.configured ? "Webhook Terhubung" : "Webhook Belum Diatur (.env)"}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Hanya mengisi sel input &amp; kolom omzet teknisi (rumus sheet aman, DA AN otomatis dilewati).
+                {sheetStatus?.recentLogs?.[0] && (
+                  <span className="ml-1 text-slate-600 font-semibold">
+                    · Terakhir: {sheetStatus.recentLogs[0].targetDate} ({sheetStatus.recentLogs[0].status})
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleSyncToSheet("DATE")}
+              disabled={Boolean(sheetSyncing) || !sheetStatus?.configured}
+              title={!sheetStatus?.configured ? "Isi GOOGLE_SHEETS_WEBHOOK_URL & GOOGLE_SHEETS_SYNC_SECRET di .env server" : ""}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${sheetSyncing === "DATE" ? "animate-spin" : ""}`} />
+              <span>{sheetSyncing === "DATE" ? "Menyinkronkan..." : "Sync Tanggal Ini"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSyncToSheet("MONTH")}
+              disabled={Boolean(sheetSyncing) || !sheetStatus?.configured}
+              className="px-3.5 py-2 bg-white hover:bg-emerald-50 disabled:opacity-50 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${sheetSyncing === "MONTH" ? "animate-spin" : ""}`} />
+              <span>{sheetSyncing === "MONTH" ? "Menyinkronkan..." : `Sync Bulan (${selectedDate.slice(0, 7)})`}</span>
+            </button>
+            {sheetStatus && sheetStatus.recentLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowSheetLogs((v) => !v)}
+                className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1"
+              >
+                <span>Riwayat ({sheetStatus.recentLogs.length})</span>
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showSheetLogs ? "rotate-180" : ""}`} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {sheetFeedback && (
+          <div
+            className={`p-2.5 rounded-xl text-xs font-semibold border flex items-center gap-2 ${
+              sheetFeedback.type === "success"
+                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                : "bg-rose-50 text-rose-700 border-rose-200"
+            }`}
+          >
+            {sheetFeedback.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{sheetFeedback.text}</span>
+          </div>
+        )}
+
+        {showSheetLogs && sheetStatus && sheetStatus.recentLogs.length > 0 && (
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-left text-[11px] text-slate-600">
+              <thead className="bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
+                <tr>
+                  <th className="py-2 px-3">Waktu</th>
+                  <th className="py-2 px-3">Tanggal</th>
+                  <th className="py-2 px-3">Tab Sheet</th>
+                  <th className="py-2 px-3">Pemicu</th>
+                  <th className="py-2 px-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sheetStatus.recentLogs.slice(0, 5).map((log) => (
+                  <tr key={log.id}>
+                    <td className="py-1.5 px-3 whitespace-nowrap">
+                      {new Date(log.createdAt).toLocaleString("id-ID", {
+                        timeZone: "Asia/Jakarta",
+                        day: "2-digit",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })} WIB
+                    </td>
+                    <td className="py-1.5 px-3 font-mono font-semibold">{log.targetDate}</td>
+                    <td className="py-1.5 px-3">{log.sheetName}</td>
+                    <td className="py-1.5 px-3">{log.triggerSource === "AUTO_CRON" ? "Auto Harian" : log.triggeredBy || "Manual"}</td>
+                    <td className="py-1.5 px-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          log.status === "SUCCESS"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : log.status === "DRY_RUN"
+                            ? "bg-slate-100 text-slate-700"
+                            : "bg-rose-100 text-rose-700"
+                        }`}
+                        title={log.errorMessage || ""}
+                      >
+                        {log.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Main Report Container */}

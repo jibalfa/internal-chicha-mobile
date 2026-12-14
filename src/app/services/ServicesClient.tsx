@@ -42,6 +42,8 @@ interface ServiceRecordItem {
   technicianFee: number;
   storeProfit: number;
   technicianId: string;
+  serviceTypeId?: string | null;
+  serviceTypeName?: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
   status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
@@ -62,11 +64,21 @@ interface ServiceRecordItem {
   } | null;
 }
 
+interface TechnicianServiceTypeOption {
+  id: string;
+  name: string;
+  percentage?: number;
+  isDefault?: boolean;
+  sortOrder?: number;
+}
+
 interface TechnicianOption {
   id: string;
   name: string;
   phone?: string | null;
   defaultPercentage: number;
+  hasServiceTypes?: boolean;
+  serviceTypes?: TechnicianServiceTypeOption[];
 }
 
 interface ServicesClientProps {
@@ -240,6 +252,7 @@ export default function ServicesClient({
   const [formServiceFee, setFormServiceFee] = useState<number | "">("");
   const [formSparepartCost, setFormSparepartCost] = useState<number | "">("");
   const [formTechnicianId, setFormTechnicianId] = useState("");
+  const [formServiceTypeId, setFormServiceTypeId] = useState("");
   const [formTechnicianPercentage, setFormTechnicianPercentage] = useState<number>(50);
   const [formCustomerName, setFormCustomerName] = useState("");
   const [formCustomerPhone, setFormCustomerPhone] = useState("");
@@ -260,12 +273,20 @@ export default function ServicesClient({
   const fetchServices = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
     try {
-      const res = await fetch(`/api/services?_t=${Date.now()}`, {
-        cache: "no-store",
-      });
-      const data = await res.json();
-      if (res.ok && Array.isArray(data)) {
+      const ts = Date.now();
+      const [srvRes, techRes] = await Promise.all([
+        fetch(`/api/services?_t=${ts}`, { cache: "no-store" }),
+        fetch(`/api/technicians?_t=${ts}`, { cache: "no-store" }),
+      ]);
+      const data = await srvRes.json();
+      if (srvRes.ok && Array.isArray(data)) {
         setServices(data);
+      }
+      if (techRes.ok) {
+        const tData = await techRes.json();
+        if (Array.isArray(tData)) {
+          setTechnicians(tData.filter((t: any) => t.isActive !== false));
+        }
       }
     } catch (err) {
       console.error(err);
@@ -307,7 +328,14 @@ export default function ServicesClient({
 
     const defaultTech = technicians.length > 0 ? technicians[0] : null;
     setFormTechnicianId(defaultTech ? defaultTech.id : "");
-    setFormTechnicianPercentage(isOwner && defaultTech ? (defaultTech.defaultPercentage ?? 50) : 50);
+    const defaultTypes = defaultTech?.hasServiceTypes ? defaultTech.serviceTypes || [] : [];
+    const defaultType = defaultTypes.find((st) => st.isDefault) || defaultTypes[0] || null;
+    setFormServiceTypeId(defaultType ? defaultType.id : "");
+    setFormTechnicianPercentage(
+      isOwner && defaultTech
+        ? defaultType?.percentage ?? defaultTech.defaultPercentage ?? 50
+        : 50
+    );
 
     setFormCustomerName("");
     setFormCustomerPhone("");
@@ -330,6 +358,14 @@ export default function ServicesClient({
     setFormServiceFee(srv.serviceFee);
     setFormSparepartCost(srv.sparepartCost || "");
     setFormTechnicianId(srv.technicianId);
+    const editTech = technicians.find((t) => t.id === srv.technicianId);
+    const editTypes = editTech?.hasServiceTypes ? editTech.serviceTypes || [] : [];
+    const fallbackType =
+      editTypes.find((st) => st.id === srv.serviceTypeId) ||
+      editTypes.find((st) => st.isDefault) ||
+      editTypes[0] ||
+      null;
+    setFormServiceTypeId(srv.serviceTypeId || (fallbackType ? fallbackType.id : ""));
     setFormTechnicianPercentage(isOwner ? srv.technicianPercentage : 50);
     setFormCustomerName(srv.customerName || "");
     setFormCustomerPhone(srv.customerPhone || "");
@@ -344,14 +380,30 @@ export default function ServicesClient({
     setIsModalOpen(true);
   };
 
-  // Change technician selection in form -> auto update default percentage
+  // Change technician selection in form -> auto update default service type & percentage
   const handleTechnicianChange = (techId: string) => {
     setFormTechnicianId(techId);
-    if (isOwner) {
-      const tech = technicians.find((t) => t.id === techId);
-      if (tech) {
+    const tech = technicians.find((t) => t.id === techId);
+    if (tech?.hasServiceTypes && tech.serviceTypes && tech.serviceTypes.length > 0) {
+      const defType = tech.serviceTypes.find((st) => st.isDefault) || tech.serviceTypes[0];
+      setFormServiceTypeId(defType.id);
+      if (isOwner && defType.percentage !== undefined) {
+        setFormTechnicianPercentage(defType.percentage);
+      }
+    } else {
+      setFormServiceTypeId("");
+      if (isOwner && tech) {
         setFormTechnicianPercentage(tech.defaultPercentage ?? 50);
       }
+    }
+  };
+
+  const handleServiceTypeChange = (serviceTypeId: string) => {
+    setFormServiceTypeId(serviceTypeId);
+    const tech = technicians.find((t) => t.id === formTechnicianId);
+    const matchedType = tech?.serviceTypes?.find((st) => st.id === serviceTypeId);
+    if (isOwner && matchedType && matchedType.percentage !== undefined) {
+      setFormTechnicianPercentage(matchedType.percentage);
     }
   };
 
@@ -376,6 +428,16 @@ export default function ServicesClient({
     }
     if (!formTechnicianId) {
       setFormError("Pilih teknisi yang mengerjakan servis.");
+      return;
+    }
+    const selectedTechObj = technicians.find((t) => t.id === formTechnicianId);
+    const requiresServiceType = Boolean(
+      selectedTechObj?.hasServiceTypes &&
+        selectedTechObj?.serviceTypes &&
+        selectedTechObj.serviceTypes.length > 0
+    );
+    if (requiresServiceType && !formServiceTypeId) {
+      setFormError(`Pilih jenis servis untuk teknisi ${selectedTechObj?.name}.`);
       return;
     }
     if (typeof formServiceFee !== "number" || formServiceFee <= 0) {
@@ -404,6 +466,7 @@ export default function ServicesClient({
           serviceFee: formServiceFee,
           sparepartCost: typeof formSparepartCost === "number" ? formSparepartCost : 0,
           technicianId: formTechnicianId,
+          serviceTypeId: requiresServiceType ? formServiceTypeId : null,
           ...(isOwner ? { technicianPercentage: formTechnicianPercentage } : {}),
           customerName: formCustomerName.trim() || null,
           customerPhone: formCustomerPhone.trim() || null,
@@ -1044,6 +1107,11 @@ export default function ServicesClient({
                           <UserCheck className="w-3 h-3 text-teal-600" />
                           <span>{srv.technician?.name || "Teknisi"}</span>
                         </div>
+                        {srv.serviceTypeName && (
+                          <span className="inline-block ml-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[10px]">
+                            {srv.serviceTypeName}
+                          </span>
+                        )}
                         {isOwner && (
                           <span className="block text-[10px] text-slate-400 mt-0.5 pl-1">
                             Persen: {srv.technicianPercentage}%
@@ -1270,13 +1338,40 @@ export default function ServicesClient({
                       {technicians.map((t) => (
                         <option key={t.id} value={t.id}>
                           {t.name}
-                          {isOwner && t.defaultPercentage !== undefined && t.defaultPercentage > 0
+                          {t.hasServiceTypes ? " (Multi-Tarif)" : ""}
+                          {isOwner && !t.hasServiceTypes && t.defaultPercentage !== undefined && t.defaultPercentage > 0
                             ? ` (Bagi Hasil: ${t.defaultPercentage}%)`
                             : ""}
                         </option>
                       ))}
                     </select>
                   </div>
+
+                  {(() => {
+                    const activeTech = technicians.find((t) => t.id === formTechnicianId);
+                    if (!activeTech?.hasServiceTypes || !activeTech.serviceTypes?.length) return null;
+                    return (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-1">
+                          Jenis Servis ({activeTech.name}) <span className="text-rose-500">*</span>
+                        </label>
+                        <select
+                          required
+                          value={formServiceTypeId}
+                          onChange={(e) => handleServiceTypeChange(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-indigo-300 text-xs font-bold focus:outline-none focus:border-indigo-500 text-indigo-950 bg-indigo-50/50"
+                        >
+                          <option value="">-- Pilih Jenis Servis --</option>
+                          {activeTech.serviceTypes.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.name}
+                              {isOwner && st.percentage !== undefined ? ` (${st.percentage}%)` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })()}
 
                   {isOwner && (
                     <div>

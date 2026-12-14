@@ -11,12 +11,17 @@ const PUBLIC_PATHS = ["/login", "/api/auth/login"];
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Allow static files, api auth login, etc.
+  // Allow static files, api auth login, or Cron webhook carrying x-sync-secret (verified strictly in route handler)
+  const isGoogleSheetsCronCall =
+    pathname === "/api/integrations/google-sheets/sync" &&
+    Boolean(request.headers.get("x-sync-secret"));
+
   if (
     PUBLIC_PATHS.some((path) => pathname === path) ||
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api/auth/login") ||
-    pathname.includes("favicon.ico")
+    pathname.includes("favicon.ico") ||
+    isGoogleSheetsCronCall
   ) {
     return NextResponse.next();
   }

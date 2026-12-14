@@ -66,7 +66,10 @@ export async function GET(request: NextRequest) {
       where,
       include: {
         technician: {
-          select: { id: true, name: true, phone: true, defaultPercentage: true },
+          select: { id: true, name: true, phone: true, defaultPercentage: true, hasServiceTypes: true },
+        },
+        serviceType: {
+          select: { id: true, name: true, sheetColumnLabel: true },
         },
         cashier: {
           select: { id: true, name: true, username: true },
@@ -112,6 +115,7 @@ export async function POST(request: NextRequest) {
       serviceFee,
       sparepartCost = 0,
       technicianId,
+      serviceTypeId,
       technicianPercentage,
       customerName,
       customerPhone,
@@ -194,9 +198,15 @@ export async function POST(request: NextRequest) {
 
     const partCost = Math.max(0, parseFloat(sparepartCost) || 0);
 
-    // Get technician default percentage if not specified
+    // Get technician + active serviceTypes
     const technician = await (prisma as any).technician.findUnique({
       where: { id: technicianId },
+      include: {
+        serviceTypes: {
+          where: { isActive: true },
+          orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+        },
+      },
     });
 
     if (!technician) {
@@ -206,11 +216,37 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    let resolvedServiceTypeId: string | null = null;
+    let resolvedServiceTypeName: string | null = null;
+    let effectiveDefaultPct = technician.defaultPercentage ?? 50;
+
+    if (technician.hasServiceTypes) {
+      const activeTypes: any[] = technician.serviceTypes || [];
+      if (activeTypes.length > 0) {
+        if (!serviceTypeId || !String(serviceTypeId).trim()) {
+          return NextResponse.json(
+            { error: `Pilih jenis servis untuk teknisi ${technician.name} terlebih dahulu.` },
+            { status: 400 }
+          );
+        }
+        const matchedType = activeTypes.find((st) => st.id === serviceTypeId);
+        if (!matchedType) {
+          return NextResponse.json(
+            { error: `Jenis servis yang dipilih tidak valid untuk teknisi ${technician.name}.` },
+            { status: 400 }
+          );
+        }
+        resolvedServiceTypeId = matchedType.id;
+        resolvedServiceTypeName = matchedType.name;
+        effectiveDefaultPct = matchedType.percentage;
+      }
+    }
+
     const isOwner = session.role === "OWNER";
     const pct =
       isOwner && technicianPercentage !== undefined && technicianPercentage !== null
         ? Math.min(100, Math.max(0, parseFloat(technicianPercentage)))
-        : (technician.defaultPercentage ?? 50);
+        : effectiveDefaultPct;
 
     // Calculation:
     // netServicePool = serviceFee - sparepartCost
@@ -250,6 +286,8 @@ export async function POST(request: NextRequest) {
             technicianFee: techFee,
             storeProfit,
             technicianId,
+            serviceTypeId: resolvedServiceTypeId,
+            serviceTypeName: resolvedServiceTypeName,
             customerName: customerName ? customerName.trim() : null,
             customerPhone: customerPhone ? customerPhone.trim() : null,
             status: finalStatus,
@@ -263,6 +301,9 @@ export async function POST(request: NextRequest) {
           include: {
             technician: {
               select: { id: true, name: true, phone: true, defaultPercentage: true },
+            },
+            serviceType: {
+              select: { id: true, name: true, sheetColumnLabel: true },
             },
             cashier: { select: { id: true, name: true, username: true } },
           },

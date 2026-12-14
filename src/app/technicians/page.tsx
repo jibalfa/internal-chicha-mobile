@@ -21,6 +21,10 @@ export default async function TechniciansPage() {
   const technicians = await (prisma as any).technician.findMany({
     orderBy: { name: "asc" },
     include: {
+      serviceTypes: {
+        where: { isActive: true },
+        orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+      },
       services: {
         select: {
           id: true,
@@ -63,6 +67,16 @@ export default async function TechniciansPage() {
       phone: tech.phone || "",
       address: tech.address || "",
       defaultPercentage: tech.defaultPercentage,
+      hasServiceTypes: Boolean(tech.hasServiceTypes),
+      sheetColumnLabel: tech.sheetColumnLabel || null,
+      serviceTypes: (tech.serviceTypes || []).map((st: any) => ({
+        id: st.id,
+        name: st.name,
+        percentage: st.percentage,
+        sheetColumnLabel: st.sheetColumnLabel || null,
+        sortOrder: st.sortOrder,
+        isDefault: Boolean(st.isDefault),
+      })),
       isActive: tech.isActive,
       createdAt: tech.createdAt.toISOString(),
       totalServicesCount: activeServices.length,

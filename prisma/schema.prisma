@@ -300,45 +300,84 @@ model StoreSetting {
 }
 
 model Technician {
-  id                String          @id @default(cuid())
+  id                String                  @id @default(cuid())
   name              String
   phone             String?
   address           String?
-  defaultPercentage Float           @default(50) // Persenan default teknisi (misal: 50%)
-  isActive          Boolean         @default(true)
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
+  defaultPercentage Float                   @default(50) // Persenan default teknisi (misal: 50%)
+  hasServiceTypes   Boolean                 @default(false) // true = tampilkan dropdown jenis servis (multi-tarif)
+  sheetColumnLabel  String?                 // Nama header kolom teknisi di Google Sheet (kosong = tidak disync)
+  isActive          Boolean                 @default(true)
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
 
+  serviceTypes      TechnicianServiceType[]
   services          ServiceRecord[]
 
   @@map("technicians")
 }
 
+model TechnicianServiceType {
+  id               String          @id @default(cuid())
+  technicianId     String
+  name             String          // Misal: "Perbaikan", "Penggantian"
+  percentage       Float           @default(50) // Komisi teknisi untuk jenis servis ini (%)
+  sheetColumnLabel String?         // Misal: "RAPI (Perbaikan)", "RAPI (Penggantian)"
+  sortOrder        Int             @default(0)
+  isDefault        Boolean         @default(false)
+  isActive         Boolean         @default(true)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  technician       Technician      @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  services         ServiceRecord[]
+
+  @@unique([technicianId, name])
+  @@map("technician_service_types")
+}
+
 model ServiceRecord {
-  id                   String      @id @default(cuid())
-  serviceNumber        String      @unique
-  deviceType           String      // Tipe HP (misal: iPhone 11, Samsung A52)
-  issue                String      // Kendala / Kerusakan (misal: Ganti LCD, Mati Total)
-  serviceFee           Float       @default(0) // Biaya Jasa Servis
-  sparepartCost        Float       @default(0) // Modal Sparepart jika ada
-  technicianPercentage Float       @default(50) // Persenan teknisi (%)
-  technicianFee        Float       @default(0) // Komisi hak teknisi
-  storeProfit          Float       @default(0) // Laba bersih hak toko
+  id                   String                 @id @default(cuid())
+  serviceNumber        String                 @unique
+  deviceType           String                 // Tipe HP (misal: iPhone 11, Samsung A52)
+  issue                String                 // Kendala / Kerusakan (misal: Ganti LCD, Mati Total)
+  serviceFee           Float                  @default(0) // Biaya Jasa Servis
+  sparepartCost        Float                  @default(0) // Modal Sparepart jika ada
+  technicianPercentage Float                  @default(50) // Persenan teknisi (%)
+  technicianFee        Float                  @default(0) // Komisi hak teknisi
+  storeProfit          Float                  @default(0) // Laba bersih hak toko
   technicianId         String
+  serviceTypeId        String?
+  serviceTypeName      String?
   customerName         String?
   customerPhone        String?
-  status               String      @default("COMPLETED") // PENDING, IN_PROGRESS, COMPLETED, CANCELLED
-  paymentStatus        String      @default("PAID") // PAID, UNPAID
-  paymentMethod        String      @default("CASH") // CASH, TRANSFER, QRIS
+  status               String                 @default("COMPLETED") // PENDING, IN_PROGRESS, COMPLETED, CANCELLED
+  paymentStatus        String                 @default("PAID") // PAID, UNPAID
+  paymentMethod        String                 @default("CASH") // CASH, TRANSFER, QRIS
   notes                String?
   cashierId            String?
-  createdAt            DateTime    @default(now())
-  updatedAt            DateTime    @updatedAt
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
   completedAt          DateTime?
 
-  technician           Technician  @relation(fields: [technicianId], references: [id])
-  cashier              User?       @relation(fields: [cashierId], references: [id])
+  technician           Technician             @relation(fields: [technicianId], references: [id])
+  serviceType          TechnicianServiceType? @relation(fields: [serviceTypeId], references: [id], onDelete: SetNull)
+  cashier              User?                  @relation(fields: [cashierId], references: [id])
 
   @@map("service_records")
+}
+
+model SheetSyncLog {
+  id            String   @id @default(cuid())
+  targetDate    String   // YYYY-MM-DD (WIB)
+  sheetName     String
+  triggerSource String   @default("MANUAL") // AUTO_CRON | MANUAL
+  status        String   // SUCCESS | FAILED | DRY_RUN
+  summaryJson   String?
+  errorMessage  String?
+  triggeredBy   String?
+  createdAt     DateTime @default(now())
+
+  @@map("sheet_sync_logs")
 }
 

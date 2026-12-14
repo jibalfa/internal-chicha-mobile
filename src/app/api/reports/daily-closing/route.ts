@@ -23,10 +23,16 @@ export async function GET(request: NextRequest) {
     const { startOfDay, endOfDay } = getWIBDayRange(dateParam);
 
     const reportData = await withDbRetry(async () => {
-      // 0. Fetch All Active Technicians from Master Data
+      // 0. Fetch All Active Technicians from Master Data (include multi-rate serviceTypes)
       const allActiveTechs = await (prisma as any).technician.findMany({
         where: { isActive: true },
         orderBy: { name: "asc" },
+        include: {
+          serviceTypes: {
+            where: { isActive: true },
+            orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+          },
+        },
       });
 
       // 1. Fetch Sales (POS Retail & Vouchers) — HANYA transaksi yang SUDAH TERBAYAR (PAID)
@@ -138,7 +144,12 @@ export async function GET(request: NextRequest) {
           ],
         },
         include: {
-          technician: true,
+          technician: {
+            include: {
+              serviceTypes: { where: { isActive: true } },
+            },
+          },
+          serviceType: true,
         },
         orderBy: { completedAt: "asc" },
       });
@@ -167,15 +178,29 @@ export async function GET(request: NextRequest) {
       >();
 
       for (const tech of allActiveTechs) {
-        techMap.set(tech.id, {
-          technicianId: tech.id,
-          technicianName: tech.name,
-          defaultPercentage: tech.defaultPercentage ?? 50,
-          services: [],
-          totalServiceFee: 0,
-          totalTechnicianFee: 0,
-          totalStoreProfit: 0,
-        });
+        if (tech.hasServiceTypes && tech.serviceTypes && tech.serviceTypes.length > 0) {
+          for (const st of tech.serviceTypes) {
+            techMap.set(`st:${st.id}`, {
+              technicianId: tech.id,
+              technicianName: `${tech.name} (${st.name})`,
+              defaultPercentage: st.percentage ?? tech.defaultPercentage ?? 50,
+              services: [],
+              totalServiceFee: 0,
+              totalTechnicianFee: 0,
+              totalStoreProfit: 0,
+            });
+          }
+        } else {
+          techMap.set(tech.id, {
+            technicianId: tech.id,
+            technicianName: tech.name,
+            defaultPercentage: tech.defaultPercentage ?? 50,
+            services: [],
+            totalServiceFee: 0,
+            totalTechnicianFee: 0,
+            totalStoreProfit: 0,
+          });
+        }
       }
 
       for (const s of services) {
@@ -188,11 +213,31 @@ export async function GET(request: NextRequest) {
         }
 
         const tId = s.technician?.id || "unknown";
-        const tName = s.technician?.name || "Teknisi Umum";
-        const tDefaultPercentage = s.technician?.defaultPercentage ?? 50;
+        let groupKey = tId;
+        let tName = s.technician?.name || "Teknisi Umum";
+        let tDefaultPercentage = s.technician?.defaultPercentage ?? 50;
 
-        if (!techMap.has(tId)) {
-          techMap.set(tId, {
+        if (s.serviceTypeId && techMap.has(`st:${s.serviceTypeId}`)) {
+          groupKey = `st:${s.serviceTypeId}`;
+        } else if (s.serviceTypeId) {
+          groupKey = `st:${s.serviceTypeId}`;
+          tName = `${tName} (${s.serviceType?.name || s.serviceTypeName || "Jenis Servis"})`;
+          tDefaultPercentage = s.technicianPercentage ?? tDefaultPercentage;
+        } else if (s.technician?.hasServiceTypes && s.technician?.serviceTypes?.length > 0) {
+          const matchedLegacy =
+            s.technician.serviceTypes.find(
+              (st: any) => s.serviceTypeName && st.name.toLowerCase() === s.serviceTypeName.toLowerCase()
+            ) ||
+            s.technician.serviceTypes.find(
+              (st: any) => Math.abs((st.percentage ?? -1) - (s.technicianPercentage ?? -2)) < 0.01
+            );
+          if (matchedLegacy && techMap.has(`st:${matchedLegacy.id}`)) {
+            groupKey = `st:${matchedLegacy.id}`;
+          }
+        }
+
+        if (!techMap.has(groupKey)) {
+          techMap.set(groupKey, {
             technicianId: tId,
             technicianName: tName,
             defaultPercentage: tDefaultPercentage,
@@ -203,7 +248,7 @@ export async function GET(request: NextRequest) {
           });
         }
 
-        const tGroup = techMap.get(tId)!;
+        const tGroup = techMap.get(groupKey)!;
         tGroup.services.push({
           id: s.id,
           deviceAndIssue: `${s.deviceType || ""} - ${s.issue || ""}`.trim().replace(/^-|-$/, ""),

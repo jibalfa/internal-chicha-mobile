@@ -98,6 +98,7 @@ export async function PUT(
       serviceFee,
       sparepartCost,
       technicianId,
+      serviceTypeId,
       technicianPercentage,
       customerName,
       customerPhone,
@@ -123,19 +124,63 @@ export async function PUT(
         ? Math.max(0, parseFloat(sparepartCost) || 0)
         : existing.sparepartCost;
 
+    const targetTechnicianId = technicianId || existing.technicianId;
+    const targetTechnician = await (prisma as any).technician.findUnique({
+      where: { id: targetTechnicianId },
+      include: {
+        serviceTypes: {
+          where: { isActive: true },
+          orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+        },
+      },
+    });
+
+    let resolvedServiceTypeId: string | null = existing.serviceTypeId || null;
+    let resolvedServiceTypeName: string | null = existing.serviceTypeName || null;
+    let matchedServiceTypePct: number | null = null;
+
+    if (targetTechnician?.hasServiceTypes) {
+      const activeTypes: any[] = targetTechnician.serviceTypes || [];
+      if (activeTypes.length > 0) {
+        const candidateTypeId =
+          serviceTypeId !== undefined
+            ? serviceTypeId
+            : targetTechnicianId === existing.technicianId
+            ? existing.serviceTypeId
+            : null;
+        if (candidateTypeId) {
+          const matchedType = activeTypes.find((st) => st.id === candidateTypeId);
+          if (!matchedType) {
+            return NextResponse.json(
+              { error: `Jenis servis tidak valid untuk teknisi ${targetTechnician.name}.` },
+              { status: 400 }
+            );
+          }
+          resolvedServiceTypeId = matchedType.id;
+          resolvedServiceTypeName = matchedType.name;
+          matchedServiceTypePct = matchedType.percentage;
+        } else if (technicianId && technicianId !== existing.technicianId) {
+          return NextResponse.json(
+            { error: `Pilih jenis servis untuk teknisi ${targetTechnician.name}.` },
+            { status: 400 }
+          );
+        }
+      }
+    } else if (technicianId || serviceTypeId !== undefined) {
+      resolvedServiceTypeId = null;
+      resolvedServiceTypeName = null;
+    }
+
     let pct = existing.technicianPercentage;
     if (isOwner && technicianPercentage !== undefined && technicianPercentage !== null) {
       const parsedPct = parseFloat(technicianPercentage);
       if (!isNaN(parsedPct)) {
         pct = Math.min(100, Math.max(0, parsedPct));
       }
-    } else if (technicianId && technicianId !== existing.technicianId) {
-      const newTech = await (prisma as any).technician.findUnique({
-        where: { id: technicianId },
-      });
-      if (newTech) {
-        pct = newTech.defaultPercentage ?? 50;
-      }
+    } else if (matchedServiceTypePct !== null && (serviceTypeId !== undefined || (technicianId && technicianId !== existing.technicianId))) {
+      pct = matchedServiceTypePct;
+    } else if (technicianId && technicianId !== existing.technicianId && targetTechnician) {
+      pct = targetTechnician.defaultPercentage ?? 50;
     }
 
     const netPool = Math.max(0, fee - partCost);
@@ -180,7 +225,9 @@ export async function PUT(
       technicianPercentage: pct,
       technicianFee: techFee,
       storeProfit,
-      technicianId: technicianId || existing.technicianId,
+      technicianId: targetTechnicianId,
+      serviceTypeId: resolvedServiceTypeId,
+      serviceTypeName: resolvedServiceTypeName,
       customerName: customerName !== undefined ? (customerName ? customerName.trim() : null) : existing.customerName,
       customerPhone: customerPhone !== undefined ? (customerPhone ? customerPhone.trim() : null) : existing.customerPhone,
       status: nextStatus,
@@ -228,6 +275,7 @@ export async function PUT(
       data: updateData,
       include: {
         technician: true,
+        serviceType: { select: { id: true, name: true, sheetColumnLabel: true } },
         cashier: { select: { id: true, name: true } },
       },
     });

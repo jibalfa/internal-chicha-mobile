@@ -19,12 +19,19 @@ export default async function ServicesPage() {
       orderBy: { createdAt: "desc" },
       include: {
         technician: true,
+        serviceType: { select: { id: true, name: true } },
         cashier: { select: { id: true, name: true } },
       },
     }),
     (prisma as any).technician.findMany({
       where: { isActive: true },
       orderBy: { name: "asc" },
+      include: {
+        serviceTypes: {
+          where: { isActive: true },
+          orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+        },
+      },
     }),
     prisma.storeSetting.findUnique({
       where: { id: "default_store_setting" },
@@ -51,6 +58,13 @@ export default async function ServicesPage() {
         id: t.id,
         name: t.name,
         defaultPercentage: 0,
+        hasServiceTypes: Boolean(t.hasServiceTypes),
+        serviceTypes: (t.serviceTypes || []).map((st: any) => ({
+          id: st.id,
+          name: st.name,
+          isDefault: Boolean(st.isDefault),
+          sortOrder: st.sortOrder,
+        })),
       }));
 
   return (

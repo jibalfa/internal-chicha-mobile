@@ -10,7 +10,7 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  // Non-owner (Cashier) only receives active technician id & name for selection dropdown
+  // Non-owner (Cashier) only receives active technician id, name & non-sensitive serviceType dropdown options
   if (session.role !== "OWNER") {
     try {
       const activeTechs = await (prisma as any).technician.findMany({
@@ -19,6 +19,17 @@ export async function GET() {
         select: {
           id: true,
           name: true,
+          hasServiceTypes: true,
+          serviceTypes: {
+            where: { isActive: true },
+            orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+            select: {
+              id: true,
+              name: true,
+              isDefault: true,
+              sortOrder: true,
+            },
+          },
         },
       });
       return NextResponse.json(activeTechs);
@@ -34,6 +45,10 @@ export async function GET() {
     const technicians = await (prisma as any).technician.findMany({
       orderBy: { name: "asc" },
       include: {
+        serviceTypes: {
+          where: { isActive: true },
+          orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+        },
         services: {
           select: {
             id: true,
@@ -76,6 +91,16 @@ export async function GET() {
         phone: tech.phone || "",
         address: tech.address || "",
         defaultPercentage: tech.defaultPercentage,
+        hasServiceTypes: Boolean(tech.hasServiceTypes),
+        sheetColumnLabel: tech.sheetColumnLabel || null,
+        serviceTypes: (tech.serviceTypes || []).map((st: any) => ({
+          id: st.id,
+          name: st.name,
+          percentage: st.percentage,
+          sheetColumnLabel: st.sheetColumnLabel || null,
+          sortOrder: st.sortOrder,
+          isDefault: Boolean(st.isDefault),
+        })),
         isActive: tech.isActive,
         createdAt: tech.createdAt,
         totalServicesCount: activeServices.length,
@@ -105,7 +130,15 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { name, phone, address, defaultPercentage } = body;
+    const {
+      name,
+      phone,
+      address,
+      defaultPercentage,
+      hasServiceTypes = false,
+      sheetColumnLabel,
+      serviceTypes = [],
+    } = body;
 
     if (!name || !name.trim()) {
       return NextResponse.json(
@@ -114,17 +147,104 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const pct = parseFloat(defaultPercentage);
-    const validPct = isNaN(pct) ? 50 : Math.min(100, Math.max(0, pct));
+    const enableMulti = Boolean(hasServiceTypes);
+    let cleanTypes: Array<{
+      name: string;
+      percentage: number;
+      sheetColumnLabel: string | null;
+      sortOrder: number;
+      isDefault: boolean;
+    }> = [];
 
-    const newTechnician = await (prisma as any).technician.create({
-      data: {
-        name: name.trim(),
-        phone: phone ? phone.trim() : null,
-        address: address ? address.trim() : null,
-        defaultPercentage: validPct,
-        isActive: true,
-      },
+    if (enableMulti) {
+      if (!Array.isArray(serviceTypes) || serviceTypes.length === 0) {
+        return NextResponse.json(
+          { error: "Minimal harus ada 1 jenis servis jika mode multi-tarif diaktifkan." },
+          { status: 400 }
+        );
+      }
+      const seenNames = new Set<string>();
+      for (let idx = 0; idx < serviceTypes.length; idx++) {
+        const raw = serviceTypes[idx];
+        const stName = String(raw?.name || "").trim();
+        if (!stName) {
+          return NextResponse.json(
+            { error: `Nama jenis servis baris #${idx + 1} wajib diisi.` },
+            { status: 400 }
+          );
+        }
+        const key = stName.toLowerCase();
+        if (seenNames.has(key)) {
+          return NextResponse.json(
+            { error: `Nama jenis servis "${stName}" tidak boleh duplikat.` },
+            { status: 400 }
+          );
+        }
+        seenNames.add(key);
+        const stPct = parseFloat(raw?.percentage);
+        if (isNaN(stPct) || stPct < 0 || stPct > 100) {
+          return NextResponse.json(
+            { error: `Persentase jenis servis "${stName}" harus 0% - 100%.` },
+            { status: 400 }
+          );
+        }
+        cleanTypes.push({
+          name: stName,
+          percentage: stPct,
+          sheetColumnLabel: raw?.sheetColumnLabel ? String(raw.sheetColumnLabel).trim() || null : null,
+          sortOrder: idx + 1,
+          isDefault: Boolean(raw?.isDefault),
+        });
+      }
+      if (!cleanTypes.some((t) => t.isDefault)) {
+        cleanTypes[0].isDefault = true;
+      }
+    }
+
+    const pct = parseFloat(defaultPercentage);
+    const defaultTypePct = cleanTypes.find((t) => t.isDefault)?.percentage ?? cleanTypes[0]?.percentage;
+    const validPct = enableMulti && defaultTypePct !== undefined
+      ? defaultTypePct
+      : isNaN(pct)
+      ? 50
+      : Math.min(100, Math.max(0, pct));
+
+    const newTechnician = await prisma.$transaction(async (tx) => {
+      return await (tx as any).technician.create({
+        data: {
+          name: name.trim(),
+          phone: phone ? phone.trim() : null,
+          address: address ? address.trim() : null,
+          defaultPercentage: validPct,
+          hasServiceTypes: enableMulti,
+          sheetColumnLabel: enableMulti
+            ? null
+            : sheetColumnLabel
+            ? String(sheetColumnLabel).trim() || null
+            : null,
+          isActive: true,
+          ...(enableMulti
+            ? {
+                serviceTypes: {
+                  create: cleanTypes.map((st) => ({
+                    name: st.name,
+                    percentage: st.percentage,
+                    sheetColumnLabel: st.sheetColumnLabel,
+                    sortOrder: st.sortOrder,
+                    isDefault: st.isDefault,
+                    isActive: true,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: {
+          serviceTypes: {
+            where: { isActive: true },
+            orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+          },
+        },
+      });
     });
 
     return NextResponse.json(newTechnician, { status: 201 });
