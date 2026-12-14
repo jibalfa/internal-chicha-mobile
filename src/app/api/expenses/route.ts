@@ -8,6 +8,7 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import { scheduleGoogleSheetsAutoSync } from "@/lib/googleSheetsSync";
 
 export const dynamic = "force-dynamic";
 
@@ -139,6 +140,11 @@ export async function POST(request: NextRequest) {
         createdBy: { select: { id: true, name: true, role: true } },
       },
     });
+
+    scheduleGoogleSheetsAutoSync(
+      [expense.date],
+      dateCheck.isBackdated ? "Pengeluaran Masa Lampau" : "Pengeluaran Baru"
+    );
 
     return NextResponse.json({ success: true, expense }, { status: 201 });
   } catch (error) {

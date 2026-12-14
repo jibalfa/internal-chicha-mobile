@@ -9,6 +9,7 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import { scheduleGoogleSheetsAutoSync } from "@/lib/googleSheetsSync";
 
 export const dynamic = "force-dynamic";
 
@@ -100,6 +101,8 @@ export async function PUT(
       },
     });
 
+    scheduleGoogleSheetsAutoSync([existing.date, updated.date], "Edit Pengeluaran");
+
     return NextResponse.json({ success: true, expense: updated });
   } catch (error) {
     console.error("PUT Expense Error:", error);
@@ -130,6 +133,7 @@ export async function DELETE(
     }
 
     await prisma.expense.delete({ where: { id: params.id } });
+    scheduleGoogleSheetsAutoSync([existing.date], "Hapus Pengeluaran");
     return NextResponse.json({ success: true, message: "Pengeluaran berhasil dihapus" });
   } catch (error) {
     return NextResponse.json({ error: "Gagal menghapus pengeluaran" }, { status: 500 });

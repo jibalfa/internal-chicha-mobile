@@ -9,6 +9,10 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import {
+  getSaleEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -218,6 +222,11 @@ export async function PUT(
         throw err;
       }
     }
+
+    scheduleGoogleSheetsAutoSync(
+      [getSaleEffectiveSheetDate(result?.sale)],
+      "Pelunasan Bon Voucher"
+    );
 
     return NextResponse.json({ success: true, ...result });
   } catch (error: any) {

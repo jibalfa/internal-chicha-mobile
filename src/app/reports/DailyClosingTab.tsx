@@ -115,6 +115,8 @@ export default function DailyClosingTab() {
   // Google Sheets Auto-Sync state
   const [sheetStatus, setSheetStatus] = useState<{
     configured: boolean;
+    autoSyncEnabled?: boolean;
+    autoSyncStartDate?: string;
     recentLogs: Array<{
       id: string;
       targetDate: string;
@@ -139,6 +141,8 @@ export default function DailyClosingTab() {
         const json = await res.json();
         setSheetStatus({
           configured: Boolean(json.configured),
+          autoSyncEnabled: Boolean(json.autoSyncEnabled),
+          autoSyncStartDate: json.autoSyncStartDate || "2026-12-14",
           recentLogs: Array.isArray(json.recentLogs) ? json.recentLogs : [],
         });
       }
@@ -218,6 +222,7 @@ export default function DailyClosingTab() {
   useLiveSync(
     () => {
       fetchDailyClosing(selectedDate, { silent: true });
+      fetchSheetStatus();
     },
     { intervalMs: 20000 }
   );
@@ -346,6 +351,11 @@ export default function DailyClosingTab() {
                     {sheetStatus.configured ? "Webhook Terhubung" : "Webhook Belum Diatur (.env)"}
                   </span>
                 )}
+                {sheetStatus?.autoSyncEnabled && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-teal-100 text-teal-800 border-teal-300">
+                    Auto-Sync Real-Time (mulai {sheetStatus.autoSyncStartDate || "2026-12-14"})
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 Hanya mengisi sel input &amp; kolom omzet teknisi (rumus sheet aman, DA AN otomatis dilewati).
@@ -434,7 +444,15 @@ export default function DailyClosingTab() {
                     </td>
                     <td className="py-1.5 px-3 font-mono font-semibold">{log.targetDate}</td>
                     <td className="py-1.5 px-3">{log.sheetName}</td>
-                    <td className="py-1.5 px-3">{log.triggerSource === "AUTO_CRON" ? "Auto Harian" : log.triggeredBy || "Manual"}</td>
+                    <td className="py-1.5 px-3">
+                      {log.triggerSource === "AUTO_CRON"
+                        ? "Auto Harian"
+                        : log.triggerSource === "AUTO_MUTATION"
+                        ? log.triggeredBy
+                          ? `Auto: ${log.triggeredBy}`
+                          : "Auto Real-Time"
+                        : log.triggeredBy || "Manual"}
+                    </td>
                     <td className="py-1.5 px-3">
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${

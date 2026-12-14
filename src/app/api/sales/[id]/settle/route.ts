@@ -9,6 +9,10 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import {
+  getSaleEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 import { z } from "zod";
 
 const settleSchema = z.object({
@@ -116,6 +120,11 @@ export async function POST(
         });
       });
     }, { operationName: "Settle Credit Sale" });
+
+    scheduleGoogleSheetsAutoSync(
+      [getSaleEffectiveSheetDate(updatedSale)],
+      "Pelunasan Piutang POS"
+    );
 
     return NextResponse.json({
       success: true,

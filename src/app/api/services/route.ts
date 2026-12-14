@@ -8,6 +8,10 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import {
+  getServiceEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 
 export const dynamic = "force-dynamic";
 
@@ -328,6 +332,11 @@ export async function POST(request: NextRequest) {
             ? { id: newService.technician.id, name: newService.technician.name }
             : null,
         };
+
+    scheduleGoogleSheetsAutoSync(
+      [getServiceEffectiveSheetDate(newService)],
+      completedCheck?.isBackdated || svcDateCheck.isBackdated ? "Servis Masa Lampau" : "Servis HP Baru"
+    );
 
     return NextResponse.json(responseData, { status: 201 });
   } catch (error: any) {

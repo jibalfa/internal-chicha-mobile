@@ -4,7 +4,11 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getWIBDateString, shiftWIBDateString } from "@/lib/wibTime";
 import {
+  getGoogleSheetsAutoSyncStartDate,
   getMonthDatesUpToTodayWIB,
+  getPendingAutoSyncDates,
+  getUnrecoveredFailedSyncDates,
+  isGoogleSheetsAutoSyncEnabled,
   syncDatesToGoogleSheets,
 } from "@/lib/googleSheetsSync";
 
@@ -83,6 +87,9 @@ export async function GET() {
       configured: Boolean(webhookUrl && syncSecret),
       hasWebhookUrl: Boolean(webhookUrl),
       hasSyncSecret: Boolean(syncSecret),
+      autoSyncEnabled: isGoogleSheetsAutoSyncEnabled(),
+      autoSyncStartDate: getGoogleSheetsAutoSyncStartDate(),
+      pendingAutoSyncDates: getPendingAutoSyncDates(),
       webhookHost,
       mappedColumns,
       excludedTechnicians,
@@ -125,7 +132,15 @@ export async function POST(request: NextRequest) {
     let targetDates: string[] = [];
 
     if (mode === "YESTERDAY") {
-      targetDates = [shiftWIBDateString(todayWIB, -1)];
+      const yesterdayWIB = shiftWIBDateString(todayWIB, -1);
+      let recoveryDates: string[] = [];
+      try {
+        recoveryDates = await getUnrecoveredFailedSyncDates();
+      } catch (recoveryErr) {
+        console.error("getUnrecoveredFailedSyncDates fallback:", recoveryErr);
+        recoveryDates = [];
+      }
+      targetDates = Array.from(new Set([yesterdayWIB, ...recoveryDates])).sort();
     } else if (mode === "DATE") {
       const d = String(body?.date || "").trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {

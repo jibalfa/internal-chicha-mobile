@@ -9,6 +9,10 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import {
+  getSaleEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -423,6 +427,11 @@ export async function POST(request: NextRequest) {
               profit: 0,
             })),
           };
+
+    scheduleGoogleSheetsAutoSync(
+      [getSaleEffectiveSheetDate(result)],
+      dateCheck.isBackdated ? "POS Masa Lampau" : "Transaksi POS"
+    );
 
     return NextResponse.json({ success: true, sale: sanitizedSale }, { status: 201 });
   } catch (error: any) {

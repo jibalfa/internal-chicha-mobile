@@ -10,6 +10,10 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import {
+  getSaleEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 import { z } from "zod";
 
 const editSaleItemSchema = z.object({
@@ -136,6 +140,8 @@ export async function PUT(
       validatedPaidDate = check.dateStr;
     }
 
+    let beforeSheetDate: string | null = null;
+
     const result = await withDbRetry(async () => {
       return await prisma.$transaction(async (tx) => {
         // 1. Ambil transaksi lama beserta item-itemnya
@@ -147,6 +153,7 @@ export async function PUT(
         if (!currentSale) {
           throw new Error("Data transaksi tidak ditemukan");
         }
+        beforeSheetDate = getSaleEffectiveSheetDate(currentSale);
 
         if (
           session.role !== "OWNER" &&
@@ -484,6 +491,11 @@ export async function PUT(
           items: result.items.map((it: any) => ({ ...it, costPrice: 0, profit: 0 })),
         };
 
+    scheduleGoogleSheetsAutoSync(
+      [beforeSheetDate, getSaleEffectiveSheetDate(result)],
+      "Edit Transaksi POS"
+    );
+
     return NextResponse.json({
       success: true,
       message: "Transaksi berhasil diperbarui",
@@ -515,6 +527,8 @@ export async function DELETE(
     const { searchParams } = new URL(request.url);
     const reason = searchParams.get("reason")?.trim() || "Dibatalkan oleh kasir/owner";
 
+    let beforeSheetDate: string | null = null;
+
     const result = await withDbRetry(async () => {
       return await prisma.$transaction(async (tx) => {
         const sale = await tx.sale.findUnique({
@@ -525,6 +539,7 @@ export async function DELETE(
         if (!sale) {
           throw new Error("Data transaksi tidak ditemukan");
         }
+        beforeSheetDate = getSaleEffectiveSheetDate(sale);
 
         if (
           session.role !== "OWNER" &&
@@ -608,6 +623,8 @@ export async function DELETE(
         return updatedSale;
       });
     }, { operationName: "Cancel Sale Transaction" });
+
+    scheduleGoogleSheetsAutoSync([beforeSheetDate], "Batal Transaksi POS");
 
     return NextResponse.json({
       success: true,

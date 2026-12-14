@@ -9,6 +9,10 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import {
+  getServiceEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 
 export const dynamic = "force-dynamic";
 
@@ -270,6 +274,8 @@ export async function PUT(
       );
     }
 
+    const beforeSheetDate = getServiceEffectiveSheetDate(existing);
+
     const updated = await (prisma as any).serviceRecord.update({
       where: { id: params.id },
       data: updateData,
@@ -291,6 +297,11 @@ export async function PUT(
             ? { id: updated.technician.id, name: updated.technician.name }
             : null,
         };
+
+    scheduleGoogleSheetsAutoSync(
+      [beforeSheetDate, getServiceEffectiveSheetDate(updated)],
+      "Edit Servis HP"
+    );
 
     return NextResponse.json(responseData);
   } catch (error: any) {
@@ -319,9 +330,14 @@ export async function DELETE(
   }
 
   try {
-    await (prisma as any).serviceRecord.delete({
+    const deleted = await (prisma as any).serviceRecord.delete({
       where: { id: params.id },
     });
+
+    scheduleGoogleSheetsAutoSync(
+      [getServiceEffectiveSheetDate(deleted)],
+      "Hapus Servis HP"
+    );
 
     return NextResponse.json({ message: "Data servis berhasil dihapus" });
   } catch (error: any) {

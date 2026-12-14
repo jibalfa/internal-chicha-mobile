@@ -9,6 +9,10 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import {
+  getDigitalEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 import { z } from "zod";
 
 const updateDigitalTransactionSchema = z.object({
@@ -139,6 +143,8 @@ export async function PUT(
         )
       : baseNotes;
 
+    const beforeSheetDate = getDigitalEffectiveSheetDate(existing);
+
     const updated = await prisma.digitalTransaction.update({
       where: { id: params.id },
       data: {
@@ -157,6 +163,11 @@ export async function PUT(
         cashier: { select: { id: true, name: true } },
       },
     });
+
+    scheduleGoogleSheetsAutoSync(
+      [beforeSheetDate, getDigitalEffectiveSheetDate(updated)],
+      "Edit Pulsa/Digital"
+    );
 
     return NextResponse.json({ success: true, transaction: updated });
   } catch (error: any) {
@@ -199,6 +210,11 @@ export async function DELETE(
     await prisma.digitalTransaction.delete({
       where: { id: params.id },
     });
+
+    scheduleGoogleSheetsAutoSync(
+      [getDigitalEffectiveSheetDate(existing)],
+      "Hapus Pulsa/Digital"
+    );
 
     return NextResponse.json({ success: true, message: "Transaksi digital berhasil dibatalkan / dihapus" });
   } catch (error) {

@@ -9,6 +9,10 @@ import {
   validateTransactionDateWIB,
   appendBackdateNote,
 } from "@/lib/wibTime";
+import {
+  getDigitalEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -230,6 +234,11 @@ export async function POST(request: NextRequest) {
         throw err;
       }
     }
+
+    scheduleGoogleSheetsAutoSync(
+      [getDigitalEffectiveSheetDate(transaction)],
+      dateCheck.isBackdated ? "Pulsa/Digital Masa Lampau" : "Pulsa/Digital Baru"
+    );
 
     return NextResponse.json({ success: true, transaction }, { status: 201 });
   } catch (error) {

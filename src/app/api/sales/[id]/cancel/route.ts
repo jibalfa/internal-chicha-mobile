@@ -3,6 +3,10 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withDbRetry } from "@/lib/dbRetry";
 import { getWIBDateString, getWIBMonthStartDateString } from "@/lib/wibTime";
+import {
+  getSaleEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +30,8 @@ export async function POST(
       // Body is optional
     }
 
+    let beforeSheetDate: string | null = null;
+
     const result = await withDbRetry(async () => {
       return await prisma.$transaction(async (tx) => {
         const sale = await tx.sale.findUnique({
@@ -36,6 +42,7 @@ export async function POST(
         if (!sale) {
           throw new Error("Data transaksi tidak ditemukan");
         }
+        beforeSheetDate = getSaleEffectiveSheetDate(sale);
 
         if (
           session.role !== "OWNER" &&
@@ -127,6 +134,8 @@ export async function POST(
           ...result,
           items: result.items.map((it) => ({ ...it, costPrice: 0, profit: 0 })),
         };
+
+    scheduleGoogleSheetsAutoSync([beforeSheetDate], "Batal Transaksi POS");
 
     return NextResponse.json({
       success: true,

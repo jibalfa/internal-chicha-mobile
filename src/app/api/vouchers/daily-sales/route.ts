@@ -11,6 +11,10 @@ import {
   appendBackdateNote,
 } from "@/lib/wibTime";
 import { classifySaleItem } from "@/lib/itemClassification";
+import {
+  getSaleEffectiveSheetDate,
+  scheduleGoogleSheetsAutoSync,
+} from "@/lib/googleSheetsSync";
 import { z } from "zod";
 
 export const dynamic = "force-dynamic";
@@ -289,6 +293,11 @@ export async function POST(request: NextRequest) {
           })),
         };
 
+    scheduleGoogleSheetsAutoSync(
+      [getSaleEffectiveSheetDate(result)],
+      dateCheck.isBackdated ? "Voucher Masa Lampau" : "Penjualan Voucher"
+    );
+
     return NextResponse.json({ success: true, sale: sanitizedSale }, { status: 201 });
   } catch (error: any) {
     console.error("Batch Voucher Sales Error:", error);
@@ -323,6 +332,10 @@ export async function PUT(request: NextRequest) {
       }
       validatedDateStr = dateCheck.dateStr;
     }
+
+    let mutated = false;
+    let beforeSheetDate: string | null = null;
+    let afterSheetDate: string | null = null;
 
     const updatedSaleItem = await prisma.$transaction(async (tx) => {
       const existingItem = await tx.saleItem.findUnique({
@@ -375,6 +388,17 @@ export async function PUT(request: NextRequest) {
       const dateDiff = dateActuallyChanged;
 
       if (diff === 0 && !priceDiff && !dateDiff) return existingItem; // No change
+
+      mutated = true;
+      beforeSheetDate = getSaleEffectiveSheetDate(existingItem.sale);
+      afterSheetDate = getSaleEffectiveSheetDate({
+        ...existingItem.sale,
+        createdAt: targetDate || existingItem.sale?.createdAt,
+        paidAt:
+          dateActuallyChanged && existingItem.sale?.paymentStatus === "PAID" && targetDate
+            ? targetDate
+            : existingItem.sale?.paidAt,
+      });
 
       const voucher = existingItem.voucher;
 
@@ -494,6 +518,10 @@ export async function PUT(request: NextRequest) {
       return item;
     });
 
+    if (mutated) {
+      scheduleGoogleSheetsAutoSync([beforeSheetDate, afterSheetDate], "Koreksi Voucher");
+    }
+
     return NextResponse.json({ success: true, item: updatedSaleItem });
   } catch (error: any) {
     console.error("Voucher Correction Error:", error);
@@ -518,6 +546,8 @@ export async function DELETE(request: NextRequest) {
     if (!saleItemId) {
       return NextResponse.json({ error: "saleItemId wajib disertakan" }, { status: 400 });
     }
+
+    let beforeSheetDate: string | null = null;
 
     await prisma.$transaction(async (tx) => {
       const existingItem = await tx.saleItem.findUnique({
@@ -549,6 +579,8 @@ export async function DELETE(request: NextRequest) {
       if (existingItem.sale?.paymentStatus === "CANCELLED") {
         throw new Error("Transaksi ini sudah berstatus dibatalkan dan stoknya sudah dikembalikan.");
       }
+
+      beforeSheetDate = getSaleEffectiveSheetDate(existingItem.sale);
 
       // Return stock back to voucher
       if (existingItem.voucherId && existingItem.quantity > 0) {
@@ -618,6 +650,8 @@ export async function DELETE(request: NextRequest) {
         });
       }
     });
+
+    scheduleGoogleSheetsAutoSync([beforeSheetDate], "Hapus Penjualan Voucher");
 
     return NextResponse.json({
       success: true,
