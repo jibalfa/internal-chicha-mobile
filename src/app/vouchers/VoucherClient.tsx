@@ -576,13 +576,11 @@ export default function VoucherClient({
       const payload: any = {
         operator: newVoucherForm.operator,
         nominal: newVoucherForm.nominal,
+        costPrice: Number(newVoucherForm.costPrice),
         sellingPrice: Number(newVoucherForm.sellingPrice),
         stock: Number(newVoucherForm.stock),
         minStock: Number(newVoucherForm.minStock),
       };
-      if (userRole === "OWNER") {
-        payload.costPrice = Number(newVoucherForm.costPrice);
-      }
 
       const res = await fetch("/api/vouchers", {
         method: "POST",
@@ -621,11 +619,9 @@ export default function VoucherClient({
       const payload: any = {
         voucherId: stockInForm.voucherId,
         quantity: Number(stockInForm.quantity),
+        costPrice: Number(stockInForm.costPrice),
         notes: stockInForm.notes,
       };
-      if (userRole === "OWNER") {
-        payload.costPrice = Number(stockInForm.costPrice);
-      }
 
       const res = await fetch("/api/vouchers/stock-in", {
         method: "POST",
@@ -697,13 +693,11 @@ export default function VoucherClient({
     setSuccessMessage(null);
     try {
       const payload: any = {
+        costPrice: Number(editingVoucher.costPrice),
         sellingPrice: Number(editingVoucher.sellingPrice),
         stock: Number(editingVoucher.stock),
         minStock: Number(editingVoucher.minStock),
       };
-      if (userRole === "OWNER") {
-        payload.costPrice = Number(editingVoucher.costPrice);
-      }
 
       const res = await fetch(`/api/vouchers/${editingVoucher.id}`, {
         method: "PUT",
@@ -1978,7 +1972,7 @@ export default function VoucherClient({
                 <thead className="bg-slate-50 text-[11px] uppercase font-semibold text-slate-500 border-b border-slate-200">
                   <tr>
                     <th className="px-5 py-3.5">Operator & Nominal</th>
-                    {userRole === "OWNER" && <th className="px-5 py-3.5">Harga Modal</th>}
+                    <th className="px-5 py-3.5">Harga Modal</th>
                     <th className="px-5 py-3.5">Harga Jual</th>
                     {userRole === "OWNER" && <th className="px-5 py-3.5">Margin Laba</th>}
                     <th className="px-5 py-3.5">Stok Fisik Saat Ini</th>
@@ -1989,7 +1983,7 @@ export default function VoucherClient({
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {filteredVouchers.length === 0 ? (
                     <tr>
-                      <td colSpan={userRole === "OWNER" ? 7 : 5} className="px-6 py-8 text-center text-slate-400">
+                      <td colSpan={userRole === "OWNER" ? 7 : 6} className="px-6 py-8 text-center text-slate-400">
                         Tidak ada voucher yang cocok dengan filter.
                       </td>
                     </tr>
@@ -2015,11 +2009,9 @@ export default function VoucherClient({
                               </span>
                             </div>
                           </td>
-                          {userRole === "OWNER" && (
-                            <td className="px-5 py-3.5 font-medium text-slate-600">
-                              {formatRupiah(v.costPrice)}
-                            </td>
-                          )}
+                          <td className="px-5 py-3.5 font-medium text-slate-600">
+                            {formatRupiah(v.costPrice)}
+                          </td>
                           <td className="px-5 py-3.5 font-bold text-slate-900">
                             {formatRupiah(v.sellingPrice)}
                           </td>
@@ -2351,25 +2343,23 @@ export default function VoucherClient({
                 </div>
               </div>
 
-              <div className={`grid ${userRole === "OWNER" ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
-                {userRole === "OWNER" && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Harga Modal (Rp)
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min={0}
-                      value={newVoucherForm.costPrice || ""}
-                      onChange={(e) =>
-                        setNewVoucherForm({ ...newVoucherForm, costPrice: Number(e.target.value) })
-                      }
-                      placeholder="0"
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                )}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Harga Modal (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    value={newVoucherForm.costPrice || ""}
+                    onChange={(e) =>
+                      setNewVoucherForm({ ...newVoucherForm, costPrice: Number(e.target.value) })
+                    }
+                    placeholder="0"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -2512,22 +2502,20 @@ export default function VoucherClient({
                 </div>
               </div>
 
-              {userRole === "OWNER" && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Harga Beli / Modal Baru (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stockInForm.costPrice}
-                    onChange={(e) =>
-                      setStockInForm({ ...stockInForm, costPrice: Number(e.target.value) })
-                    }
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Harga Beli / Modal Baru (Rp)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={stockInForm.costPrice}
+                  onChange={(e) =>
+                    setStockInForm({ ...stockInForm, costPrice: Number(e.target.value) })
+                  }
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -2622,24 +2610,22 @@ export default function VoucherClient({
                 </p>
               </div>
 
-              <div className={`grid ${userRole === "OWNER" ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
-                {userRole === "OWNER" && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Harga Modal (Rp)
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min={0}
-                      value={editingVoucher.costPrice}
-                      onChange={(e) =>
-                        setEditingVoucher({ ...editingVoucher, costPrice: Number(e.target.value) })
-                      }
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                )}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Harga Modal (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    value={editingVoucher.costPrice}
+                    onChange={(e) =>
+                      setEditingVoucher({ ...editingVoucher, costPrice: Number(e.target.value) })
+                    }
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">

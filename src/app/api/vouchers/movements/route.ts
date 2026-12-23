@@ -39,15 +39,7 @@ export async function GET(request: NextRequest) {
       take: limit,
     });
 
-    const isOwner = session.role === "OWNER";
-    const sanitizedMovements = isOwner
-      ? movements
-      : movements.map((m) => ({
-          ...m,
-          voucher: m.voucher ? { ...m.voucher, costPrice: 0 } : m.voucher,
-        }));
-
-    return NextResponse.json({ movements: sanitizedMovements });
+    return NextResponse.json({ movements });
   } catch (error) {
     console.error("GET Voucher Movements Error:", error);
     return NextResponse.json({ error: "Gagal mengambil log mutasi voucher" }, { status: 500 });

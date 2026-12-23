@@ -239,7 +239,7 @@ export default function ProductListClient({
           name: editingProduct.name,
           categoryId: editingProduct.categoryId,
           brand: editingProduct.brand,
-          ...(isOwner ? { costPrice: Number(editingProduct.costPrice) } : {}),
+          costPrice: Number(editingProduct.costPrice),
           sellingPrice: Number(editingProduct.sellingPrice),
           minStock: Number(editingProduct.minStock),
           supplierId: editingProduct.supplierId || null,
@@ -531,7 +531,7 @@ export default function ProductListClient({
               <tr>
                 <th className="px-5 py-3.5">Kode Barcode & Produk</th>
                 <th className="px-5 py-3.5">Tipe & Kategori</th>
-                {userRole === "OWNER" && <th className="px-5 py-3.5">Harga Modal</th>}
+                <th className="px-5 py-3.5">Harga Modal</th>
                 <th className="px-5 py-3.5">Harga Jual</th>
                 {userRole === "OWNER" && <th className="px-5 py-3.5">Margin / Untung</th>}
                 <th className="px-5 py-3.5">Stok Saat Ini</th>
@@ -541,7 +541,7 @@ export default function ProductListClient({
             <tbody className="divide-y divide-slate-100 text-xs">
               {filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={userRole === "OWNER" ? 7 : 5} className="px-6 py-10 text-center text-slate-400">
+                  <td colSpan={userRole === "OWNER" ? 7 : 6} className="px-6 py-10 text-center text-slate-400">
                     Tidak ada produk yang sesuai kriteria pencarian.
                   </td>
                 </tr>
@@ -587,11 +587,9 @@ export default function ProductListClient({
                         </div>
                         <p className="text-slate-500 mt-1 font-medium">{p.category?.name}</p>
                       </td>
-                      {userRole === "OWNER" && (
-                        <td className="px-5 py-3.5 text-slate-600 font-medium">
-                          {formatRupiah(p.costPrice)}
-                        </td>
-                      )}
+                      <td className="px-5 py-3.5 text-slate-600 font-medium">
+                        {formatRupiah(p.costPrice)}
+                      </td>
                       <td className="px-5 py-3.5 text-slate-900 font-bold">
                         {formatRupiah(p.sellingPrice)}
                       </td>
@@ -787,23 +785,21 @@ export default function ProductListClient({
                 </div>
               </div>
 
-              <div className={`grid ${isOwner ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
-                {isOwner && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Harga Modal (Rp)
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min={0}
-                      value={formData.costPrice || ""}
-                      onChange={(e) => setFormData({ ...formData, costPrice: Number(e.target.value) })}
-                      placeholder="0"
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                )}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Harga Modal (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    value={formData.costPrice || ""}
+                    onChange={(e) => setFormData({ ...formData, costPrice: Number(e.target.value) })}
+                    placeholder="0"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -993,24 +989,22 @@ export default function ProductListClient({
                 />
               </div>
 
-              <div className={`grid ${isOwner ? "grid-cols-2" : "grid-cols-1"} gap-3`}>
-                {isOwner && (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Harga Modal (Rp)
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min={0}
-                      value={editingProduct.costPrice}
-                      onChange={(e) =>
-                        setEditingProduct({ ...editingProduct, costPrice: Number(e.target.value) })
-                      }
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800"
-                    />
-                  </div>
-                )}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Harga Modal (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    value={editingProduct.costPrice}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, costPrice: Number(e.target.value) })
+                    }
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800"
+                  />
+                </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">

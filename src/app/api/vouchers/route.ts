@@ -27,7 +27,9 @@ export async function GET(request: NextRequest) {
     }
 
     const session = await getSession();
-    const isOwner = session?.role === "OWNER";
+    const canViewCostPrice = Boolean(
+      session && (session.role === "OWNER" || session.role === "CASHIER")
+    );
 
     let vouchers = await prisma.voucher.findMany({
       where,
@@ -38,7 +40,7 @@ export async function GET(request: NextRequest) {
       vouchers = vouchers.filter((v) => v.stock <= v.minStock);
     }
 
-    const sanitizedVouchers = isOwner
+    const sanitizedVouchers = canViewCostPrice
       ? vouchers
       : vouchers.map((v) => ({
           ...v,
@@ -67,7 +69,6 @@ export async function POST(request: NextRequest) {
 
     const { operator, nominal, costPrice, sellingPrice, stock, minStock } = parsed.data;
 
-    const isOwner = session.role === "OWNER";
     // Check unique operator + nominal
     const existing = await prisma.voucher.findUnique({
       where: {
@@ -91,7 +92,7 @@ export async function POST(request: NextRequest) {
         const reactivated = await tx.voucher.update({
           where: { id: existing.id },
           data: {
-            ...(isOwner ? { costPrice } : {}),
+            costPrice,
             sellingPrice,
             stock,
             minStock,
@@ -117,7 +118,7 @@ export async function POST(request: NextRequest) {
         data: {
           operator: operator.trim(),
           nominal: nominal.trim(),
-          costPrice: isOwner ? costPrice : 0,
+          costPrice,
           sellingPrice,
           stock,
           minStock,
@@ -142,7 +143,7 @@ export async function POST(request: NextRequest) {
     });
 
     return NextResponse.json(
-      { success: true, voucher: isOwner ? voucher : { ...voucher, costPrice: 0 } },
+      { success: true, voucher },
       { status: 201 }
     );
   } catch (error) {

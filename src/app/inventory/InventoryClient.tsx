@@ -76,7 +76,6 @@ export default function InventoryClient({
   userRole,
 }: InventoryClientProps) {
   const router = useRouter();
-  const isOwner = userRole === "OWNER";
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [movements, setMovements] = useState<InventoryMovement[]>(initialMovements);
 
@@ -200,7 +199,7 @@ export default function InventoryClient({
         body: JSON.stringify({
           productId: stockInForm.productId,
           quantity: Number(stockInForm.quantity),
-          ...(isOwner ? { costPrice: Number(stockInForm.costPrice) } : {}),
+          costPrice: Number(stockInForm.costPrice),
           supplierId: stockInForm.supplierId || null,
           notes: stockInForm.notes,
         }),
@@ -355,7 +354,7 @@ export default function InventoryClient({
                   <tr>
                     <th className="px-5 py-3.5">SKU & Nama Produk</th>
                     <th className="px-5 py-3.5">Tipe & Kategori</th>
-                    {userRole === "OWNER" && <th className="px-5 py-3.5">Harga Modal</th>}
+                    <th className="px-5 py-3.5">Harga Modal</th>
                     <th className="px-5 py-3.5">Stok Saat Ini</th>
                     <th className="px-5 py-3.5">Status Persediaan</th>
                     <th className="px-5 py-3.5 text-right">Tindakan Inventaris</th>
@@ -387,11 +386,9 @@ export default function InventoryClient({
                           </span>
                           <p className="text-slate-500 mt-1">{p.category?.name}</p>
                         </td>
-                        {userRole === "OWNER" && (
-                          <td className="px-5 py-3.5 font-medium text-slate-700">
-                            {formatRupiah(p.costPrice)}
-                          </td>
-                        )}
+                        <td className="px-5 py-3.5 font-medium text-slate-700">
+                          {formatRupiah(p.costPrice)}
+                        </td>
                         <td className="px-5 py-3.5">
                           <span className="text-base font-extrabold text-slate-900">
                             {p.stock}
@@ -649,22 +646,20 @@ export default function InventoryClient({
                 </div>
               </div>
 
-              {isOwner && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Harga Beli / Modal Satuan (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stockInForm.costPrice}
-                    onChange={(e) =>
-                      setStockInForm({ ...stockInForm, costPrice: Number(e.target.value) })
-                    }
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Harga Beli / Modal Satuan (Rp)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={stockInForm.costPrice}
+                  onChange={(e) =>
+                    setStockInForm({ ...stockInForm, costPrice: Number(e.target.value) })
+                  }
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">

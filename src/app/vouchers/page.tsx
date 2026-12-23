@@ -75,18 +75,8 @@ export default async function VouchersPage() {
   ]);
 
   const isOwner = session.role === "OWNER";
-  const sanitizedVouchers = isOwner
-    ? vouchers
-    : vouchers.map((v) => ({ ...v, costPrice: 0 }));
 
-  const sortedVouchers = sortVouchers(sanitizedVouchers);
-
-  const sanitizedMovements = isOwner
-    ? movements
-    : movements.map((m) => ({
-        ...m,
-        voucher: m.voucher ? { ...m.voucher, costPrice: 0 } : m.voucher,
-      }));
+  const sortedVouchers = sortVouchers(vouchers);
 
   const voucherGroupTodaySales = todaySales.filter(
     (s: any) =>
@@ -112,7 +102,7 @@ export default async function VouchersPage() {
     <AppShell user={session}>
       <VoucherClient
         initialVouchers={JSON.parse(JSON.stringify(sortedVouchers))}
-        initialMovements={JSON.parse(JSON.stringify(sanitizedMovements))}
+        initialMovements={JSON.parse(JSON.stringify(movements))}
         initialTodaySales={JSON.parse(JSON.stringify(sanitizedTodaySales))}
         userRole={session.role}
       />

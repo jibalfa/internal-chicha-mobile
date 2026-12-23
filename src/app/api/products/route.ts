@@ -47,7 +47,9 @@ export async function GET(request: NextRequest) {
     }
 
     const session = await getSession();
-    const isOwner = session?.role === "OWNER";
+    const canViewCostPrice = Boolean(
+      session && (session.role === "OWNER" || session.role === "CASHIER")
+    );
 
     let products = await prisma.product.findMany({
       where,
@@ -62,7 +64,7 @@ export async function GET(request: NextRequest) {
       products = products.filter((p) => p.stock <= p.minStock);
     }
 
-    const sanitizedProducts = isOwner
+    const sanitizedProducts = canViewCostPrice
       ? products
       : products.map((p) => ({
           ...p,
@@ -176,9 +178,8 @@ export async function POST(request: NextRequest) {
       return newProd;
     });
 
-    const isOwner = session.role === "OWNER";
     return NextResponse.json(
-      { success: true, product: isOwner ? product : { ...product, costPrice: 0 } },
+      { success: true, product },
       { status: 201 }
     );
   } catch (error) {

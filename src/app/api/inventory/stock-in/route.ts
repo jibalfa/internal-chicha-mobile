@@ -18,7 +18,6 @@ export async function POST(request: NextRequest) {
   if (!session || (session.role !== "OWNER" && session.role !== "CASHIER")) {
     return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
   }
-  const isOwner = session.role === "OWNER";
 
   try {
     const body = await request.json();
@@ -41,11 +40,11 @@ export async function POST(request: NextRequest) {
       const previousStock = product.stock;
       const newStock = previousStock + quantity;
 
-      // Update product stock and optionally costPrice (OWNER only) & supplierId
+      // Update product stock and optionally costPrice & supplierId
       const updateData: any = {
         stock: newStock,
       };
-      if (isOwner && costPrice !== undefined && costPrice > 0) {
+      if (costPrice !== undefined && costPrice > 0) {
         updateData.costPrice = costPrice;
       }
       if (supplierId) {
@@ -76,7 +75,7 @@ export async function POST(request: NextRequest) {
       });
 
       return {
-        product: isOwner ? updatedProduct : { ...updatedProduct, costPrice: 0 },
+        product: updatedProduct,
         movement,
       };
     });

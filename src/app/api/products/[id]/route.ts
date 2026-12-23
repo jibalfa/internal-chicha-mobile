@@ -27,7 +27,7 @@ export async function GET(
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const isOwner = session.role === "OWNER";
+  const canViewCostPrice = session.role === "OWNER" || session.role === "CASHIER";
 
   try {
     const product = await prisma.product.findUnique({
@@ -48,7 +48,7 @@ export async function GET(
     }
 
     return NextResponse.json({
-      product: isOwner ? product : { ...product, costPrice: 0 },
+      product: canViewCostPrice ? product : { ...product, costPrice: 0 },
     });
   } catch (error) {
     return NextResponse.json({ error: "Gagal mengambil detail produk" }, { status: 500 });
@@ -71,12 +71,7 @@ export async function PUT(
       return NextResponse.json({ error: parsed.error.errors[0]?.message }, { status: 400 });
     }
 
-    const isOwner = session.role === "OWNER";
     const dataToUpdate: any = { ...parsed.data };
-    // Kasir tidak boleh menimpa harga modal (HPP) produk menjadi 0 atau nilai lain
-    if (!isOwner) {
-      delete dataToUpdate.costPrice;
-    }
     if (dataToUpdate.sku) {
       dataToUpdate.sku = dataToUpdate.sku.trim().toUpperCase();
       const existingSku = await prisma.product.findFirst({
@@ -108,7 +103,7 @@ export async function PUT(
 
     return NextResponse.json({
       success: true,
-      product: isOwner ? updated : { ...updated, costPrice: 0 },
+      product: updated,
     });
   } catch (error) {
     return NextResponse.json({ error: "Gagal memperbarui produk" }, { status: 500 });

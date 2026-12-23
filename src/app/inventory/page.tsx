@@ -31,15 +31,10 @@ export default async function InventoryPage() {
     }),
   ]);
 
-  const isOwner = session.role === "OWNER";
-  const sanitizedProducts = isOwner
-    ? products
-    : products.map((p) => ({ ...p, costPrice: 0 }));
-
   return (
     <AppShell user={session}>
       <InventoryClient
-        initialProducts={JSON.parse(JSON.stringify(sanitizedProducts))}
+        initialProducts={JSON.parse(JSON.stringify(products))}
         suppliers={JSON.parse(JSON.stringify(suppliers))}
         initialMovements={JSON.parse(JSON.stringify(movements))}
         userRole={session.role}

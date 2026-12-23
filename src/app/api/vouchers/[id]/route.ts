@@ -22,7 +22,6 @@ export async function PUT(
   if (!session || (session.role !== "OWNER" && session.role !== "CASHIER")) {
     return NextResponse.json({ error: "Akses ditolak" }, { status: 403 });
   }
-  const isOwner = session.role === "OWNER";
 
   try {
     const body = await request.json();
@@ -50,8 +49,7 @@ export async function PUT(
         const v = await tx.voucher.update({
           where: { id: params.id },
           data: {
-            // Kasir tidak boleh menimpa harga modal (costPrice) voucher
-            ...(isOwner && costPrice !== undefined ? { costPrice } : {}),
+            ...(costPrice !== undefined ? { costPrice } : {}),
             ...(sellingPrice !== undefined ? { sellingPrice } : {}),
             ...(stock !== undefined ? { stock } : {}),
             ...(minStock !== undefined ? { minStock } : {}),
@@ -80,7 +78,7 @@ export async function PUT(
 
     return NextResponse.json({
       success: true,
-      voucher: isOwner ? result : { ...result, costPrice: 0 },
+      voucher: result,
     });
   } catch (error: any) {
     console.error("PUT Voucher Error:", error);

@@ -24,15 +24,10 @@ export default async function ProductsPage() {
     prisma.supplier.findMany({ orderBy: { name: "asc" } }),
   ]);
 
-  const isOwner = session.role === "OWNER";
-  const sanitizedProducts = isOwner
-    ? products
-    : products.map((p) => ({ ...p, costPrice: 0 }));
-
   return (
     <AppShell user={session}>
       <ProductListClient
-        initialProducts={JSON.parse(JSON.stringify(sanitizedProducts))}
+        initialProducts={JSON.parse(JSON.stringify(products))}
         categories={JSON.parse(JSON.stringify(categories))}
         suppliers={JSON.parse(JSON.stringify(suppliers))}
         userRole={session.role}
